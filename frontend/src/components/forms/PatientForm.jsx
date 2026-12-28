@@ -2,18 +2,21 @@ import { useState } from 'react'
 import Button from '../common/Button'
 import Input from '../common/Input'
 
-const initialFormState = {
-  fullName: '',
-  dateOfBirth: '',
-  gender: '',
-  phone: '',
-  email: '',
-  address: '',
-  allergies: '',
+function buildInitialState(patient) {
+  return {
+    full_name: patient?.full_name || '',
+    date_of_birth: patient?.date_of_birth || '',
+    gender: patient?.gender || '',
+    phone: patient?.phone || '',
+    email: patient?.email || '',
+    address: patient?.address || '',
+    allergies: patient?.allergies || '',
+    medical_history: patient?.medical_history || '',
+  }
 }
 
-function PatientForm({ onSubmit, onCancel }) {
-  const [formData, setFormData] = useState(initialFormState)
+function PatientForm({ initialValues = null, onSubmit, onCancel, isSubmitting = false, submitError = '' }) {
+  const [formData, setFormData] = useState(() => buildInitialState(initialValues))
   const [errors, setErrors] = useState({})
 
   const handleChange = (event) => {
@@ -26,18 +29,10 @@ function PatientForm({ onSubmit, onCancel }) {
 
   const validate = () => {
     const nextErrors = {}
-    if (!formData.fullName.trim()) {
-      nextErrors.fullName = 'Full name is required.'
-    }
-    if (!formData.dateOfBirth) {
-      nextErrors.dateOfBirth = 'Date of birth is required.'
-    }
-    if (!formData.gender) {
-      nextErrors.gender = 'Please select a gender.'
-    }
-    if (!formData.phone.trim()) {
-      nextErrors.phone = 'Phone number is required.'
-    }
+    if (!formData.full_name.trim()) nextErrors.full_name = 'Full name is required.'
+    if (!formData.date_of_birth) nextErrors.date_of_birth = 'Date of birth is required.'
+    if (!formData.gender) nextErrors.gender = 'Please select a gender.'
+    if (!formData.phone.trim()) nextErrors.phone = 'Phone number is required.'
     if (formData.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email.trim())) {
       nextErrors.email = 'Please enter a valid email address.'
     }
@@ -45,47 +40,48 @@ function PatientForm({ onSubmit, onCancel }) {
     return Object.keys(nextErrors).length === 0
   }
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault()
     if (!validate()) return
 
-    onSubmit({
-      fullName: formData.fullName.trim(),
-      dateOfBirth: formData.dateOfBirth,
+    await onSubmit({
+      full_name: formData.full_name.trim(),
+      date_of_birth: formData.date_of_birth,
       gender: formData.gender,
       phone: formData.phone.trim(),
-      email: formData.email.trim(),
-      address: formData.address.trim(),
-      allergies: formData.allergies.trim() || 'None reported',
+      email: formData.email.trim() || null,
+      address: formData.address.trim() || null,
+      allergies: formData.allergies.trim() || null,
+      medical_history: formData.medical_history.trim() || null,
     })
-    setFormData(initialFormState)
-    setErrors({})
   }
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4" noValidate>
-      <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-        Demonstration only: new patients are stored in temporary browser state and are not saved to PostgreSQL yet.
-      </div>
+      {submitError && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+          {submitError}
+        </div>
+      )}
 
       <Input
         label="Full Name"
-        name="fullName"
-        value={formData.fullName}
+        name="full_name"
+        value={formData.full_name}
         onChange={handleChange}
-        placeholder="e.g., Alex Morgan (Demo)"
-        error={errors.fullName}
+        placeholder="e.g., Jane Doe"
+        error={errors.full_name}
         required
       />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <Input
           label="Date of Birth"
-          name="dateOfBirth"
+          name="date_of_birth"
           type="date"
-          value={formData.dateOfBirth}
+          value={formData.date_of_birth}
           onChange={handleChange}
-          error={errors.dateOfBirth}
+          error={errors.date_of_birth}
           required
         />
 
@@ -133,7 +129,7 @@ function PatientForm({ onSubmit, onCancel }) {
           type="email"
           value={formData.email}
           onChange={handleChange}
-          placeholder="name@demo.local"
+          placeholder="patient@example.com"
           error={errors.email}
         />
       </div>
@@ -147,10 +143,7 @@ function PatientForm({ onSubmit, onCancel }) {
       />
 
       <div>
-        <label
-          htmlFor="allergies"
-          className="mb-1.5 block text-sm font-medium text-slate-700"
-        >
+        <label htmlFor="allergies" className="mb-1.5 block text-sm font-medium text-slate-700">
           Allergies
         </label>
         <textarea
@@ -159,17 +152,32 @@ function PatientForm({ onSubmit, onCancel }) {
           rows={2}
           value={formData.allergies}
           onChange={handleChange}
-          placeholder="List known allergies or leave blank for none reported"
+          placeholder="Known allergies (optional)"
+          className="w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-100"
+        />
+      </div>
+
+      <div>
+        <label htmlFor="medical_history" className="mb-1.5 block text-sm font-medium text-slate-700">
+          Medical History
+        </label>
+        <textarea
+          id="medical_history"
+          name="medical_history"
+          rows={2}
+          value={formData.medical_history}
+          onChange={handleChange}
+          placeholder="Relevant past medical history (optional)"
           className="w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-100"
         />
       </div>
 
       <div className="flex justify-end gap-2.5 border-t border-slate-200 pt-4">
-        <Button variant="outline" onClick={onCancel}>
+        <Button variant="outline" onClick={onCancel} disabled={isSubmitting}>
           Cancel
         </Button>
-        <Button type="submit" variant="primary">
-          Save Patient (Demo)
+        <Button type="submit" variant="primary" disabled={isSubmitting}>
+          {isSubmitting ? 'Saving...' : initialValues ? 'Update Patient' : 'Save Patient'}
         </Button>
       </div>
     </form>

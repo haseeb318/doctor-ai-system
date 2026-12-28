@@ -1,4 +1,4 @@
-import { NavLink } from 'react-router-dom'
+import { NavLink, useNavigate } from 'react-router-dom'
 import {
   LayoutDashboard,
   Users,
@@ -10,6 +10,7 @@ import {
   LogOut,
   X,
 } from 'lucide-react'
+import { useAuth } from '../../hooks/useAuth'
 
 const navItems = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
@@ -21,6 +22,15 @@ const navItems = [
 ]
 
 function Sidebar({ isOpen, onClose }) {
+  const { logout } = useAuth()
+  const navigate = useNavigate()
+
+  const handleLogout = async () => {
+    await logout()
+    onClose()
+    navigate('/login', { replace: true })
+  }
+
   return (
     <>
       {/* Mobile backdrop */}
@@ -80,22 +90,22 @@ function Sidebar({ isOpen, onClose }) {
           ))}
         </nav>
 
-        {/* Bottom demo notice & login screen link */}
+        {/* Bottom status & Logout */}
         <div className="border-t border-slate-200 p-3 space-y-2">
-          <div className="rounded-lg border border-blue-100 bg-blue-50/70 px-3 py-2">
-            <p className="text-[11px] font-semibold text-blue-800">UI Preview Mode</p>
-            <p className="mt-0.5 text-[11px] text-blue-700">
-              Demonstration data only. Backend API integration is scheduled for Step 4.
+          <div className="rounded-lg border border-emerald-100 bg-emerald-50/70 px-3 py-2">
+            <p className="text-[11px] font-semibold text-emerald-800">Connected to API</p>
+            <p className="mt-0.5 text-[11px] text-emerald-700">
+              Live FastAPI + PostgreSQL backend session.
             </p>
           </div>
-          <NavLink
-            to="/login"
-            onClick={onClose}
-            className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
           >
             <LogOut className="h-4 w-4 shrink-0" />
-            <span>Login Screen (Demo)</span>
-          </NavLink>
+            <span>Sign Out</span>
+          </button>
         </div>
       </aside>
     </>

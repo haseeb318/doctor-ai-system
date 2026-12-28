@@ -1,39 +1,126 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
-import { Stethoscope, Eye, EyeOff, ShieldAlert, ArrowLeft } from 'lucide-react'
+import { Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { Stethoscope, Eye, EyeOff, AlertCircle, CheckCircle2, Loader2 } from 'lucide-react'
 import Button from '../components/common/Button'
+import { useAuth } from '../hooks/useAuth'
 
 function Login() {
+  const { isAuthenticated, login, register } = useAuth()
+  const navigate = useNavigate()
+  const location = useLocation()
+
+  const [mode, setMode] = useState('login') // 'login' | 'register'
+  const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
-  const [rememberMe, setRememberMe] = useState(false)
-  const [demoNotice, setDemoNotice] = useState('')
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [errorMessage, setErrorMessage] = useState('')
+  const [successMessage, setSuccessMessage] = useState('')
 
-  const handleSubmit = (event) => {
+  if (isAuthenticated) {
+    return <Navigate to={location.state?.from || '/'} replace />
+  }
+
+  const handleSubmit = async (event) => {
     event.preventDefault()
-    setDemoNotice(
-      'Demo mode: Authentication is not implemented yet in Step 3. No credentials were sent or verified. Use the link below to return to the dashboard preview.',
-    )
+    setErrorMessage('')
+    setSuccessMessage('')
+
+    if (mode === 'register' && !fullName.trim()) {
+      setErrorMessage('Full name is required.')
+      return
+    }
+    if (!email.trim() || !password) {
+      setErrorMessage('Email and password are required.')
+      return
+    }
+    if (mode === 'register' && password.length < 8) {
+      setErrorMessage('Password must be at least 8 characters long.')
+      return
+    }
+
+    setIsSubmitting(true)
+    try {
+      if (mode === 'register') {
+        await register({ fullName: fullName.trim(), email: email.trim(), password })
+        setSuccessMessage('Doctor account created. Signing you in...')
+        await login({ email: email.trim(), password })
+        navigate(location.state?.from || '/', { replace: true })
+      } else {
+        await login({ email: email.trim(), password })
+        navigate(location.state?.from || '/', { replace: true })
+      }
+    } catch (err) {
+      setErrorMessage(err.message || 'Authentication failed.')
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  const switchMode = (nextMode) => {
+    setMode(nextMode)
+    setErrorMessage('')
+    setSuccessMessage('')
   }
 
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 px-4 py-10">
       <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
         {/* Brand */}
-        <div className="mb-8 text-center">
+        <div className="mb-6 text-center">
           <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-teal-600 text-white shadow-xs">
             <Stethoscope className="h-6 w-6" />
           </div>
-          <h1 className="text-xl font-bold tracking-tight text-slate-900">
-            MedNote AI
-          </h1>
+          <h1 className="text-xl font-bold tracking-tight text-slate-900">MedNote AI</h1>
           <p className="mt-1 text-sm text-slate-500">
             AI-Powered Doctor&rsquo;s Note Taker &amp; Prescription System
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        {/* Mode Tabs */}
+        <div className="mb-6 grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-50 p-1 text-sm font-medium">
+          <button
+            type="button"
+            onClick={() => switchMode('login')}
+            className={`rounded-md py-1.5 transition-colors cursor-pointer ${
+              mode === 'login' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-700'
+            }`}
+          >
+            Sign In
+          </button>
+          <button
+            type="button"
+            onClick={() => switchMode('register')}
+            className={`rounded-md py-1.5 transition-colors cursor-pointer ${
+              mode === 'register' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-700'
+            }`}
+          >
+            Register Doctor
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+          {mode === 'register' && (
+            <div>
+              <label
+                htmlFor="register-name"
+                className="mb-1.5 block text-sm font-medium text-slate-700"
+              >
+                Full Name
+              </label>
+              <input
+                id="register-name"
+                type="text"
+                value={fullName}
+                onChange={(event) => setFullName(event.target.value)}
+                placeholder="Dr. Sarah Mitchell"
+                autoComplete="name"
+                className="w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-100"
+              />
+            </div>
+          )}
+
           <div>
             <label
               htmlFor="login-email"
@@ -46,7 +133,7 @@ function Login() {
               type="email"
               value={email}
               onChange={(event) => setEmail(event.target.value)}
-              placeholder="doctor@hospital.example"
+              placeholder="doctor@example.com"
               autoComplete="username"
               className="w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-100"
             />
@@ -65,8 +152,8 @@ function Login() {
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
-                placeholder="Enter your password"
-                autoComplete="current-password"
+                placeholder={mode === 'register' ? 'Minimum 8 characters' : 'Enter your password'}
+                autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
                 className="w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-100"
               />
               <button
@@ -80,47 +167,43 @@ function Login() {
             </div>
           </div>
 
-          <div className="flex items-center justify-between">
-            <label className="inline-flex items-center gap-2 text-sm text-slate-600 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={rememberMe}
-                onChange={(event) => setRememberMe(event.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
-              />
-              Remember me
-            </label>
-            <span className="text-xs text-slate-400">SSO coming in Step 4</span>
-          </div>
+          {errorMessage && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+              <p>{errorMessage}</p>
+            </div>
+          )}
 
-          <Button type="submit" variant="primary" size="lg" className="w-full">
-            Sign In (Demo)
+          {successMessage && (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800"
+            >
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+              <p>{successMessage}</p>
+            </div>
+          )}
+
+          <Button type="submit" variant="primary" size="lg" className="w-full" disabled={isSubmitting}>
+            {isSubmitting ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                {mode === 'register' ? 'Creating Account...' : 'Signing In...'}
+              </>
+            ) : mode === 'register' ? (
+              'Create Doctor Account'
+            ) : (
+              'Sign In'
+            )}
           </Button>
         </form>
-
-        {demoNotice && (
-          <div
-            role="status"
-            className="mt-5 flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"
-          >
-            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-            <p>{demoNotice}</p>
-          </div>
-        )}
-
-        <div className="mt-6 border-t border-slate-200 pt-5 text-center">
-          <Link
-            to="/"
-            className="inline-flex items-center gap-1.5 text-sm font-medium text-teal-700 hover:text-teal-800"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            Return to Dashboard Preview
-          </Link>
-        </div>
       </div>
 
       <p className="mt-6 text-center text-xs text-slate-500">
-        Clinical UI Prototype &bull; Step 3 Frontend Demonstration Only
+        Connected to FastAPI Backend &bull; Role-Based JWT Authentication
       </p>
     </div>
   )
