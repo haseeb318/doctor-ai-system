@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Eye,
+  Pencil,
   Plus,
   AlertTriangle,
   CheckCircle2,
@@ -199,17 +200,39 @@ function ClinicalNotes() {
       className: 'text-right',
       cellClassName: 'text-right whitespace-nowrap',
       render: (row) => (
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => {
-            setSelectedNote(row)
-            setEditDraft(null)
-          }}
-        >
-          <Eye className="h-3.5 w-3.5" />
-          View
-        </Button>
+        <div className="inline-flex items-center gap-1.5">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setSelectedNote(row)
+              setEditDraft(null)
+            }}
+          >
+            <Eye className="h-3.5 w-3.5" />
+            View
+          </Button>
+          {row.status === 'draft' && (
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label={`Edit clinical note ${row.id}`}
+              title="Edit draft note"
+              onClick={() => {
+                setSelectedNote(row)
+                setEditDraft({
+                  subjective: row.subjective || '',
+                  objective: row.objective || '',
+                  assessment: row.assessment || '',
+                  plan: row.plan || '',
+                })
+              }}
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              Edit
+            </Button>
+          )}
+        </div>
       ),
     },
   ]
@@ -298,6 +321,7 @@ function ClinicalNotes() {
                       })
                     }
                   >
+                    <Pencil className="h-3.5 w-3.5" />
                     Edit Draft
                   </Button>
                   <Button

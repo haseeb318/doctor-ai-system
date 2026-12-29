@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Eye,
+  Pencil,
   Plus,
   ArrowLeft,
   AlertTriangle,
@@ -52,6 +53,10 @@ function Prescriptions() {
   const [successMessage, setSuccessMessage] = useState('')
 
   const [isCreateOpen, setIsCreateOpen] = useState(false)
+  const [isItemModalOpen, setIsItemModalOpen] = useState(false)
+  const [editingItem, setEditingItem] = useState(null)
+  const [modalItemForm, setModalItemForm] = useState(emptyItem)
+  const [itemFormError, setItemFormError] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [formError, setFormError] = useState('')
   const [consultationId, setConsultationId] = useState('')
@@ -128,6 +133,74 @@ function Prescriptions() {
       await fetchData()
     } catch (err) {
       setFormError(err.message || 'Failed to create prescription draft.')
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  const openAddItemModal = () => {
+    setEditingItem(null)
+    setModalItemForm(emptyItem)
+    setItemFormError('')
+    setIsItemModalOpen(true)
+  }
+
+  const openEditItemModal = (item) => {
+    setEditingItem(item)
+    setModalItemForm({
+      medicine_name: item.medicine_name || '',
+      strength: item.strength || '',
+      dosage: item.dosage || '',
+      frequency: item.frequency || '',
+      duration: item.duration || '',
+      route: item.route || '',
+      quantity: item.quantity || '',
+      additional_instructions: item.additional_instructions || '',
+    })
+    setItemFormError('')
+    setIsItemModalOpen(true)
+  }
+
+  const handleSaveItem = async (event) => {
+    event.preventDefault()
+    if (!selectedRx) return
+    setItemFormError('')
+    if (
+      !modalItemForm.medicine_name.trim() ||
+      !modalItemForm.dosage.trim() ||
+      !modalItemForm.frequency.trim()
+    ) {
+      setItemFormError('Medicine name, dosage, and frequency are required.')
+      return
+    }
+
+    const payload = {
+      medicine_name: modalItemForm.medicine_name.trim(),
+      strength: modalItemForm.strength.trim() || null,
+      dosage: modalItemForm.dosage.trim(),
+      frequency: modalItemForm.frequency.trim(),
+      duration: modalItemForm.duration.trim() || null,
+      route: modalItemForm.route.trim() || null,
+      quantity: modalItemForm.quantity.trim() || null,
+      additional_instructions: modalItemForm.additional_instructions.trim() || null,
+    }
+
+    setIsSubmitting(true)
+    try {
+      if (editingItem) {
+        await prescriptionService.updateItem(selectedRx.id, editingItem.id, payload)
+        setSuccessMessage(`Updated medication item #${editingItem.id} on prescription #${selectedRx.id}.`)
+      } else {
+        await prescriptionService.addItem(selectedRx.id, payload)
+        setSuccessMessage(`Added medication item to prescription #${selectedRx.id}.`)
+      }
+      const refreshed = await prescriptionService.getById(selectedRx.id)
+      setSelectedRx(refreshed)
+      setIsItemModalOpen(false)
+      setEditingItem(null)
+      await fetchData()
+    } catch (err) {
+      setItemFormError(err.message || 'Failed to save medication item.')
     } finally {
       setIsSubmitting(false)
     }
@@ -232,6 +305,28 @@ function Prescriptions() {
       header: 'Additional Instructions',
       render: (item) => item.additional_instructions || '—',
     },
+    ...(selectedRx?.status === 'draft'
+      ? [
+          {
+            key: 'action',
+            header: 'Action',
+            className: 'text-right',
+            cellClassName: 'text-right whitespace-nowrap',
+            render: (item) => (
+              <Button
+                variant="outline"
+                size="sm"
+                aria-label={`Edit medication item ${item.id}`}
+                title="Edit medication item"
+                onClick={() => openEditItemModal(item)}
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                Edit
+              </Button>
+            ),
+          },
+        ]
+      : []),
   ]
 
   return (
@@ -352,9 +447,17 @@ function Prescriptions() {
           </div>
 
           <div className="space-y-3">
-            <h3 className="text-base font-semibold text-slate-900">
-              Medication Items ({selectedRx.items?.length || 0})
-            </h3>
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900">
+                Medication Items ({selectedRx.items?.length || 0})
+              </h3>
+              {selectedRx.status === 'draft' && (
+                <Button variant="outline" size="sm" onClick={openAddItemModal}>
+                  <Plus className="h-3.5 w-3.5" />
+                  Add Medicine
+                </Button>
+              )}
+            </div>
             <DataTable
               columns={itemColumns}
               data={selectedRx.items || []}
@@ -475,6 +578,121 @@ function Prescriptions() {
             </Button>
             <Button type="submit" variant="primary" disabled={isSubmitting}>
               {isSubmitting ? 'Creating...' : 'Create Prescription Draft'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Add / Edit Medication Item Modal */}
+      <Modal
+        isOpen={isItemModalOpen}
+        onClose={() => {
+          setIsItemModalOpen(false)
+          setEditingItem(null)
+          setItemFormError('')
+        }}
+        title={
+          editingItem
+            ? `Edit Medication Item #${editingItem.id}`
+            : `Add Medication to Rx #${selectedRx?.id ?? ''}`
+        }
+        subtitle={
+          editingItem
+            ? 'Updates this medication item on the draft prescription.'
+            : 'Adds a new medication item to this draft prescription.'
+        }
+        maxWidth="max-w-2xl"
+      >
+        <form onSubmit={handleSaveItem} className="space-y-4">
+          {itemFormError && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+              {itemFormError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Input
+              label="Medicine Name"
+              name="modal_medicine_name"
+              value={modalItemForm.medicine_name}
+              onChange={(e) => setModalItemForm((p) => ({ ...p, medicine_name: e.target.value }))}
+              placeholder="e.g., Cetirizine"
+              required
+            />
+            <Input
+              label="Strength"
+              name="modal_strength"
+              value={modalItemForm.strength}
+              onChange={(e) => setModalItemForm((p) => ({ ...p, strength: e.target.value }))}
+              placeholder="e.g., 10mg"
+            />
+            <Input
+              label="Dosage"
+              name="modal_dosage"
+              value={modalItemForm.dosage}
+              onChange={(e) => setModalItemForm((p) => ({ ...p, dosage: e.target.value }))}
+              placeholder="e.g., 1 tablet"
+              required
+            />
+            <Input
+              label="Frequency"
+              name="modal_frequency"
+              value={modalItemForm.frequency}
+              onChange={(e) => setModalItemForm((p) => ({ ...p, frequency: e.target.value }))}
+              placeholder="e.g., Once daily"
+              required
+            />
+            <Input
+              label="Duration"
+              name="modal_duration"
+              value={modalItemForm.duration}
+              onChange={(e) => setModalItemForm((p) => ({ ...p, duration: e.target.value }))}
+              placeholder="e.g., 5 days"
+            />
+            <Input
+              label="Route"
+              name="modal_route"
+              value={modalItemForm.route}
+              onChange={(e) => setModalItemForm((p) => ({ ...p, route: e.target.value }))}
+              placeholder="e.g., Oral"
+            />
+            <Input
+              label="Quantity"
+              name="modal_quantity"
+              value={modalItemForm.quantity}
+              onChange={(e) => setModalItemForm((p) => ({ ...p, quantity: e.target.value }))}
+              placeholder="e.g., 5 tablets"
+            />
+          </div>
+
+          <Input
+            label="Additional Instructions"
+            name="modal_additional_instructions"
+            value={modalItemForm.additional_instructions}
+            onChange={(e) =>
+              setModalItemForm((p) => ({ ...p, additional_instructions: e.target.value }))
+            }
+            placeholder="Optional medication instructions"
+          />
+
+          <div className="flex justify-end gap-2.5 border-t border-slate-200 pt-4">
+            <Button
+              variant="outline"
+              onClick={() => {
+                setIsItemModalOpen(false)
+                setEditingItem(null)
+                setItemFormError('')
+              }}
+              disabled={isSubmitting}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" disabled={isSubmitting}>
+              {isSubmitting
+                ? 'Saving...'
+                : editingItem
+                  ? 'Save Changes'
+                  : 'Add Medication'}
             </Button>
           </div>
         </form>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useLocation } from 'react-router-dom'
-import { Plus, Search, Eye, Loader2, AlertCircle } from 'lucide-react'
+import { Plus, Search, Eye, Pencil, Loader2, AlertCircle } from 'lucide-react'
 import DashboardLayout from '../components/layout/DashboardLayout'
 import Button from '../components/common/Button'
 import DataTable from '../components/common/DataTable'
@@ -32,7 +32,8 @@ function Consultations() {
   const [errorMessage, setErrorMessage] = useState('')
   const [successMessage, setSuccessMessage] = useState('')
 
-  const [isNewModalOpen, setIsNewModalOpen] = useState(false)
+  const [isFormModalOpen, setIsFormModalOpen] = useState(false)
+  const [editingConsultation, setEditingConsultation] = useState(null)
   const [selectedConsultation, setSelectedConsultation] = useState(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState('')
@@ -84,16 +85,35 @@ function Consultations() {
     })
   }, [consultations, patientMap, searchQuery])
 
-  const handleCreateConsultation = async (payload) => {
+  const openCreateModal = () => {
+    setEditingConsultation(null)
+    setSubmitError('')
+    setIsFormModalOpen(true)
+  }
+
+  const openEditModal = (consultation) => {
+    setSelectedConsultation(null)
+    setEditingConsultation(consultation)
+    setSubmitError('')
+    setIsFormModalOpen(true)
+  }
+
+  const handleSaveConsultation = async (payload) => {
     setIsSubmitting(true)
     setSubmitError('')
     try {
-      const created = await consultationService.create(payload)
-      setIsNewModalOpen(false)
-      setSuccessMessage(`Created consultation #${created.id} in PostgreSQL.`)
+      if (editingConsultation) {
+        const updated = await consultationService.update(editingConsultation.id, payload)
+        setSuccessMessage(`Updated consultation #${updated.id} in PostgreSQL.`)
+      } else {
+        const created = await consultationService.create(payload)
+        setSuccessMessage(`Created consultation #${created.id} in PostgreSQL.`)
+      }
+      setIsFormModalOpen(false)
+      setEditingConsultation(null)
       await fetchData()
     } catch (err) {
-      setSubmitError(err.message || 'Failed to create consultation.')
+      setSubmitError(err.message || 'Failed to save consultation.')
     } finally {
       setIsSubmitting(false)
     }
@@ -146,10 +166,22 @@ function Consultations() {
       className: 'text-right',
       cellClassName: 'text-right whitespace-nowrap',
       render: (row) => (
-        <Button variant="outline" size="sm" onClick={() => setSelectedConsultation(row)}>
-          <Eye className="h-3.5 w-3.5" />
-          View
-        </Button>
+        <div className="inline-flex items-center gap-1.5">
+          <Button variant="outline" size="sm" onClick={() => setSelectedConsultation(row)}>
+            <Eye className="h-3.5 w-3.5" />
+            View
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            aria-label={`Edit consultation ${row.id}`}
+            title="Edit consultation details"
+            onClick={() => openEditModal(row)}
+          >
+            <Pencil className="h-3.5 w-3.5" />
+            Edit
+          </Button>
+        </div>
       ),
     },
   ]
@@ -164,13 +196,7 @@ function Consultations() {
               Manage live doctor–patient consultations from PostgreSQL.
             </p>
           </div>
-          <Button
-            variant="primary"
-            onClick={() => {
-              setSubmitError('')
-              setIsNewModalOpen(true)
-            }}
-          >
+          <Button variant="primary" onClick={openCreateModal}>
             <Plus className="h-4 w-4" />
             New Consultation
           </Button>
@@ -245,22 +271,34 @@ function Consultations() {
         )}
       </div>
 
-      {/* New Consultation Modal */}
+      {/* New / Edit Consultation Modal */}
       <Modal
-        isOpen={isNewModalOpen}
+        isOpen={isFormModalOpen}
         onClose={() => {
-          setIsNewModalOpen(false)
+          setIsFormModalOpen(false)
+          setEditingConsultation(null)
           setSubmitError('')
         }}
-        title="New Consultation"
-        subtitle="Select a patient and enter the chief complaint."
+        title={
+          editingConsultation
+            ? `Edit Consultation #${editingConsultation.id}`
+            : 'New Consultation'
+        }
+        subtitle={
+          editingConsultation
+            ? 'Update consultation date, chief complaint, or status.'
+            : 'Select a patient and enter the chief complaint.'
+        }
       >
         <ConsultationForm
+          key={editingConsultation?.id || 'new'}
           patients={patients}
           doctorId={user?.id}
-          onSubmit={handleCreateConsultation}
+          initialValues={editingConsultation}
+          onSubmit={handleSaveConsultation}
           onCancel={() => {
-            setIsNewModalOpen(false)
+            setIsFormModalOpen(false)
+            setEditingConsultation(null)
             setSubmitError('')
           }}
           isSubmitting={isSubmitting}
@@ -297,17 +335,25 @@ function Consultations() {
               <p className="mt-1 text-slate-900">{selectedConsultation.chief_complaint}</p>
             </div>
 
-            {selectedConsultation.status !== 'completed' && (
-              <div className="flex flex-wrap gap-2 border-t border-slate-200 pt-4">
-                {selectedConsultation.status === 'created' && (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => handleStatusChange(selectedConsultation.id, 'in_progress')}
-                  >
-                    Mark In Progress
-                  </Button>
-                )}
+            <div className="flex flex-wrap gap-2 border-t border-slate-200 pt-4">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => openEditModal(selectedConsultation)}
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                Edit Details
+              </Button>
+              {selectedConsultation.status === 'created' && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => handleStatusChange(selectedConsultation.id, 'in_progress')}
+                >
+                  Mark In Progress
+                </Button>
+              )}
+              {selectedConsultation.status !== 'completed' && (
                 <Button
                   variant="primary"
                   size="sm"
@@ -315,8 +361,8 @@ function Consultations() {
                 >
                   Mark Completed
                 </Button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         )}
       </Modal>
