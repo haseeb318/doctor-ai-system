@@ -1,9 +1,6 @@
 """Gemini audio transcription and background job processing."""
 
 import logging
-import os
-
-from google import genai
 from google.genai import errors, types
 
 from app.database import SessionLocal
@@ -13,6 +10,12 @@ from app.services.recording_storage_service import (
     InvalidStoredAudioError,
     validate_stored_audio,
 )
+from app.services.gemini_client_service import (
+    GeminiConfigurationError,
+    create_gemini_client,
+    get_gemini_model,
+)
+from app.services.medical_extraction_service import invalidate_medical_extractions
 
 logger = logging.getLogger(__name__)
 
@@ -49,25 +52,9 @@ def transcribe_audio(storage_key: str, mime_type: str | None) -> str:
         path, detected_mime_type = validate_stored_audio(storage_key, mime_type)
     except InvalidStoredAudioError as error:
         raise GeminiTranscriptionError(str(error)) from error
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        raise GeminiTranscriptionError("Gemini transcription is not configured on this server.")
-
-    model = os.getenv("GEMINI_MODEL", "gemini-helium").strip()
-    if not model:
-        raise GeminiTranscriptionError("Gemini model is not configured on this server.")
     try:
-        timeout_ms = int(os.getenv("GEMINI_REQUEST_TIMEOUT_MS", "300000"))
-    except ValueError as error:
-        raise GeminiTranscriptionError("Gemini request timeout is not configured correctly.") from error
-    if timeout_ms <= 0:
-        raise GeminiTranscriptionError("Gemini request timeout is not configured correctly.")
-
-    try:
-        with genai.Client(
-            api_key=api_key,
-            http_options=types.HttpOptions(api_version="v1beta", timeout=timeout_ms),
-        ) as client:
+        model = get_gemini_model()
+        with create_gemini_client() as client:
             uploaded_file = None
             try:
                 uploaded_file = client.files.upload(
@@ -102,6 +89,8 @@ def transcribe_audio(storage_key: str, mime_type: str | None) -> str:
                         )
     except GeminiTranscriptionError:
         raise
+    except GeminiConfigurationError as error:
+        raise GeminiTranscriptionError(str(error)) from error
     except errors.APIError as error:
         logger.warning("Gemini transcription API request failed (status=%s)", error.code)
         raise GeminiTranscriptionError(_api_error_message(error)) from error
@@ -140,6 +129,7 @@ def process_transcription_job(transcript_id: int) -> None:
         transcript.language = None
         transcript.error_message = None
         transcript.transcription_status = "completed"
+        invalidate_medical_extractions(db, transcript.consultation_id)
         db.commit()
     except GeminiTranscriptionError as error:
         _mark_transcription_failed(db, transcript_id, str(error))

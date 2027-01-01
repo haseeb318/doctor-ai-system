@@ -487,9 +487,39 @@ Audio storage defaults to `backend/storage/recordings` and is configurable with 
 
 The Gemini key and model are backend-only settings (`GEMINI_API_KEY`, `GEMINI_MODEL`; default model `gemini-helium`). `GEMINI_REQUEST_TIMEOUT_MS` defaults to 300000. This feature uploads audio to Google Gemini; verify institutional approval, patient notice/consent, vendor data-processing terms, retention, and applicable requirements before using real patient data. The user interface's confirmation does not establish compliance. For current model availability, quotas, and pricing, see Google's [audio](https://ai.google.dev/gemini-api/docs/audio), [models](https://ai.google.dev/gemini-api/docs/models), [rate limits](https://ai.google.dev/gemini-api/docs/rate-limits), and [pricing](https://ai.google.dev/gemini-api/docs/pricing) documentation.
 
+## 10. Medical Information Extraction Test Cases
+
+Apply migrations with `alembic upgrade head`, configure the existing backend Gemini settings, and save a completed transcript before trying extraction. Test with synthetic or non-sensitive consultation text unless all applicable patient-data processing approvals are in place.
+
+### TC-ME-01: Extract Structured Information
+- **Endpoint:** `POST /api/consultations/{CONSULTATION_ID}/extract-medical-info`
+- **Auth:** `TOKEN_1`
+- **Expected Status:** `202 Accepted`
+- **Verify:** Poll `GET /api/consultations/{CONSULTATION_ID}/medical-extraction` until completed or failed. A completed result is Pydantic-validated, persisted, and linked to the source transcript ID and text snapshot.
+- Try explicit negation (for example, a patient denies fever), an allergy, a medication without dosage, and unclear or contradictory statements. Verify negation/status and uncertainty are preserved and missing values remain null or empty.
+
+### TC-ME-02: Missing Transcript, Empty Transcript, and Gemini Failure
+- Without a completed transcript, extraction returns `409 Conflict`. Empty saved text returns `422 Unprocessable Entity`.
+- With no configured Gemini key or an unavailable model, the job ends in `failed` with a safe error and no fabricated extraction.
+- Invalid JSON or schema fields from Gemini fail validation rather than being saved as a successful result.
+
+### TC-ME-03: Doctor Authorization
+- Doctor B calling the extraction POST, GET, or correction endpoint for Doctor A's consultation returns `403 Forbidden`.
+
+### TC-ME-04: Correct and Preserve AI Extraction
+- **Endpoint:** `PUT /api/medical-extractions/{EXTRACTION_ID}`
+- **Body:** `{"corrected_data": { ...validated structured fields... }}`
+- **Verify:** The response includes unchanged `extracted_data` and the saved `corrected_data`; the correction is audit-logged.
+
+### TC-ME-05: Transcript Version Invalidation
+- Edit the transcript using `PUT /api/transcripts/{TRANSCRIPT_ID}` after extraction.
+- **Verify:** `GET /api/consultations/{CONSULTATION_ID}/medical-extraction` reports `is_outdated: true`; corrections to that stale extraction are rejected. Re-extracting uses the latest corrected transcript and preserves the prior extraction record.
+
+Extraction uses the configured Step 6 Gemini model and the `medical_extractions` JSONB table. The automated suite runs against isolated SQLite; it does not demonstrate a live Gemini request or modify PostgreSQL.
+
 ---
 
-## 10. Dashboard Summary & Audit Log Verification
+## 11. Dashboard Summary & Audit Log Verification
 
 ### TC-DASH-01: Fetch Live Dashboard Summary
 - **Endpoint:** `GET /api/dashboard/summary`
@@ -502,7 +532,7 @@ The Gemini key and model are backend-only settings (`GEMINI_API_KEY`, `GEMINI_MO
 
 ---
 
-## 11. Quick PowerShell Smoke Test Script
+## 12. Quick PowerShell Smoke Test Script
 
 Run this after starting the backend to verify health, registration, login, and protected access:
 
@@ -539,7 +569,7 @@ Invoke-RestMethod -Uri "$base/api/dashboard/summary" -Headers $headers
 
 ---
 
-## 12. Test Execution Checklist
+## 13. Test Execution Checklist
 
 - [ ] `GET /api/health` and `GET /api/health/db` return `200 OK`
 - [ ] Registration always sets `role = doctor` and never exposes `hashed_password`

@@ -15,6 +15,7 @@ from app.models import (
     ClinicalNoteStatus,
     Consultation,
     ConsultationStatus,
+    MedicalExtraction,
     Patient,
     Prescription,
     PrescriptionItem,
@@ -36,6 +37,7 @@ EXPECTED_TABLES = {
     "prescriptions",
     "prescription_items",
     "audit_logs",
+    "medical_extractions",
 }
 
 
@@ -61,7 +63,7 @@ class TestDatabaseModelsAndConstraints(unittest.TestCase):
         self.engine.dispose()
 
     def test_all_expected_tables_registered(self):
-        """Ensure SQLAlchemy metadata contains all 9 required tables."""
+        """Ensure SQLAlchemy metadata contains every required table."""
         self.assertEqual(set(Base.metadata.tables.keys()), EXPECTED_TABLES)
 
     def test_user_response_excludes_hashed_password(self):
@@ -146,6 +148,17 @@ class TestDatabaseModelsAndConstraints(unittest.TestCase):
         self.db.add_all([transcript, note, prescription])
         self.db.flush()
 
+        extraction = MedicalExtraction(
+            consultation_id=consultation.id,
+            transcript_id=transcript.id,
+            source_transcript_text=transcript.transcript_text,
+            source_transcript_hash="a" * 64,
+            extracted_data={"symptoms": [{"name": "cough", "status": "Present"}]},
+            extraction_status="completed",
+            model_name="gemini-helium",
+        )
+        self.db.add(extraction)
+
         item = PrescriptionItem(
             prescription_id=prescription.id,
             medicine_name="Cetirizine",
@@ -171,6 +184,8 @@ class TestDatabaseModelsAndConstraints(unittest.TestCase):
         self.assertEqual(len(patient.consultations), 1)
         self.assertEqual(len(consultation.recordings), 1)
         self.assertEqual(len(consultation.transcripts), 1)
+        self.assertEqual(len(consultation.medical_extractions), 1)
+        self.assertEqual(len(transcript.medical_extractions), 1)
         self.assertEqual(len(consultation.clinical_notes), 1)
         self.assertEqual(len(consultation.prescriptions), 1)
         self.assertEqual(len(prescription.items), 1)

@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, CheckCircle2, Loader2, Pencil, RotateCcw, WandSparkles } from 'lucide-react'
 import Button from '../common/Button'
 import transcriptService from '../../services/transcriptService'
 
-function TranscriptionPanel({ recording }) {
+function TranscriptionPanel({ recording, onTranscriptChanged }) {
   const [transcript, setTranscript] = useState(null)
   const [isLoading, setIsLoading] = useState(true)
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -11,6 +11,17 @@ function TranscriptionPanel({ recording }) {
   const [hasGeminiApproval, setHasGeminiApproval] = useState(false)
   const [isEditing, setIsEditing] = useState(false)
   const [draft, setDraft] = useState('')
+  const previousStatus = useRef(null)
+
+  useEffect(() => {
+    if (
+      transcript?.transcription_status === 'completed' &&
+      previousStatus.current !== 'completed'
+    ) {
+      onTranscriptChanged()
+    }
+    previousStatus.current = transcript?.transcription_status ?? null
+  }, [onTranscriptChanged, transcript?.transcription_status])
 
   const refreshTranscript = useCallback(async () => {
     const result = await transcriptService.getByRecording(recording.id)
@@ -74,6 +85,7 @@ function TranscriptionPanel({ recording }) {
       const updated = await transcriptService.update(transcript.id, draft.trim())
       setTranscript(updated)
       setIsEditing(false)
+      onTranscriptChanged()
     } catch (saveError) {
       setError(saveError.message || 'Unable to save the transcript correction.')
     } finally {

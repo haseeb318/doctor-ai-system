@@ -4,6 +4,7 @@ import { AlertCircle, ArrowLeft, Loader2, Mic, ShieldCheck, Trash2 } from 'lucid
 import AudioPlayer from '../components/audio/AudioPlayer'
 import AudioRecorder from '../components/audio/AudioRecorder'
 import AudioUploader from '../components/audio/AudioUploader'
+import MedicalExtractionPanel from '../components/consultations/MedicalExtractionPanel'
 import TranscriptionPanel from '../components/audio/TranscriptionPanel'
 import Button from '../components/common/Button'
 import DashboardLayout from '../components/layout/DashboardLayout'
@@ -31,6 +32,7 @@ function ConsultationRecordingPage({ consultationId }) {
   const [consultation, setConsultation] = useState(null)
   const [patient, setPatient] = useState(null)
   const [recordings, setRecordings] = useState([])
+  const [transcriptRefreshKey, setTranscriptRefreshKey] = useState(0)
   const [hasConsent, setHasConsent] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState('')
@@ -76,8 +78,13 @@ function ConsultationRecordingPage({ consultationId }) {
     } catch {
       setError('Upload succeeded, but the saved recordings list could not be refreshed.')
     }
+    setTranscriptRefreshKey((current) => current + 1)
     return result
   }
+
+  const notifyTranscriptChanged = useCallback(() => {
+    setTranscriptRefreshKey((current) => current + 1)
+  }, [])
 
   const archiveRecording = async (recording) => {
     if (
@@ -212,12 +219,19 @@ function ConsultationRecordingPage({ consultationId }) {
                         </Button>
                       </div>
                       <AudioPlayer recording={recording} />
-                      <TranscriptionPanel recording={recording} />
+                      <TranscriptionPanel
+                        recording={recording}
+                        onTranscriptChanged={notifyTranscriptChanged}
+                      />
                     </article>
                   ))}
                 </div>
               )}
             </section>
+            <MedicalExtractionPanel
+              consultationId={consultation.id}
+              refreshKey={transcriptRefreshKey}
+            />
           </>
         ) : null}
       </div>

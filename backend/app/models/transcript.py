@@ -42,3 +42,8 @@ class Transcript(Base):
     # Relationships
     consultation = relationship("Consultation", back_populates="transcripts")
     recording = relationship("AudioRecording", back_populates="transcripts")
+    medical_extractions = relationship(
+        "MedicalExtraction",
+        back_populates="transcript",
+        passive_deletes=True,
+    )

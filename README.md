@@ -145,3 +145,19 @@ To configure:
 The transcription job runs as a FastAPI background task in the application process; it is not a durable distributed queue. If the server stops during processing, the job may need operational recovery. Gemini API quotas, rate limits, model availability, and pricing can change and depend on the account and model; review Google's [audio guide](https://ai.google.dev/gemini-api/docs/audio), [model guide](https://ai.google.dev/gemini-api/docs/models), [rate limits](https://ai.google.dev/gemini-api/docs/rate-limits), and [pricing](https://ai.google.dev/gemini-api/docs/pricing).
 
 Audio is sent to Google for processing. Before using real patient information, verify applicable institutional approvals, patient notice/consent, data-processing terms, retention, and legal/regulatory requirements. A UI confirmation or use of Gemini does not establish compliance. Temporary Gemini Files API uploads are deleted on a best-effort basis after the request.
+
+## Medical Information Extraction
+
+The consultation recordings page can extract explicitly stated information from the latest completed saved transcript. The backend sends the corrected transcript when available (otherwise the original) to the same configured Gemini model and validates the JSON response with Pydantic before saving it. Extracted data includes symptoms and status/negation, history, medication mentions, allergies, findings, vital signs, observations, follow-up statements, uncertainties, and missing information. It does not generate diagnoses, SOAP notes, prescriptions, or treatment recommendations.
+
+Medical extraction APIs:
+
+- `POST /api/consultations/{consultation_id}/extract-medical-info` — queue extraction from the latest completed transcript.
+- `GET /api/consultations/{consultation_id}/medical-extraction` — retrieve the latest status and result, including whether its transcript version is outdated.
+- `PUT /api/medical-extractions/{extraction_id}` — save validated doctor corrections separately from the immutable original AI extraction.
+
+The `medical_extractions` PostgreSQL table uses JSONB for original and corrected structured data and stores the transcript ID, transcript snapshot/hash, model, status, and outdated flag. Apply the Step 7 migration with `alembic upgrade head`. Editing or replacing a transcript marks its associated extraction outdated; regenerate before relying on it. The UI displays the source transcript and marks extracted content as unverified until a doctor reviews it. Gemini results can omit information or misinterpret speech; validate all fields against the source transcript. An empty transcript cannot be extracted.
+
+The API key and model settings are reused from Step 6 (`GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_REQUEST_TIMEOUT_MS`); no frontend key is required. Extraction runs in an in-process FastAPI background task, so it is not durable across server restarts. Tests use an isolated SQLite database; live Gemini and PostgreSQL behavior should be verified separately using synthetic/non-sensitive transcripts and a configured key.
+
+Run the automated backend suite from `backend/` with `python -m pytest -q`. It tests schema validation, authorization, failure handling, transcript-version invalidation, persistence, and preservation of original extraction data using an isolated SQLite test database; it does not call Gemini.

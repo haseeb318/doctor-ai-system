@@ -11,6 +11,7 @@ from app.models.user import User, UserRole
 from app.schemas.transcript import TranscriptCreate, TranscriptResponse, TranscriptUpdate
 from app.services.audit_service import log_activity
 from app.services.consultation_service import get_consultation_or_404
+from app.services.medical_extraction_service import invalidate_medical_extractions
 from app.utils.dependencies import require_doctor_or_admin
 
 router = APIRouter(prefix="/api/transcripts", tags=["Transcripts"])
@@ -41,6 +42,8 @@ def create_transcript(
 
     transcript = Transcript(**payload.model_dump())
     db.add(transcript)
+    db.flush()
+    invalidate_medical_extractions(db, consultation.id)
     db.commit()
     db.refresh(transcript)
 
@@ -70,7 +73,7 @@ def list_transcripts(
     if consultation_id is not None:
         query = query.filter(Transcript.consultation_id == consultation_id)
     return (
-        query.order_by(Transcript.created_at.desc(), Transcript.id.desc())
+        query.order_by(Transcript.updated_at.desc(), Transcript.id.desc())
         .offset(skip)
         .limit(limit)
         .all()
@@ -121,6 +124,7 @@ def update_transcript(
             raise HTTPException(status_code=422, detail="Corrected transcript cannot be blank")
         transcript.corrected_text = value.strip() if value is not None else None
 
+    invalidate_medical_extractions(db, transcript.consultation_id)
     db.commit()
     db.refresh(transcript)
     log_activity(

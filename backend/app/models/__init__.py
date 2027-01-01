@@ -7,6 +7,7 @@ autogenerate can discover every table reliably.
 from app.models.audit_log import AuditLog
 from app.models.clinical_note import ClinicalNote, ClinicalNoteStatus
 from app.models.consultation import Consultation, ConsultationStatus
+from app.models.medical_extraction import MedicalExtraction
 from app.models.patient import Patient
 from app.models.prescription import Prescription, PrescriptionItem, PrescriptionStatus
 from app.models.recording import AudioRecording
@@ -20,6 +21,7 @@ __all__ = [
     "ClinicalNoteStatus",
     "Consultation",
     "ConsultationStatus",
+    "MedicalExtraction",
     "Patient",
     "Prescription",
     "PrescriptionItem",

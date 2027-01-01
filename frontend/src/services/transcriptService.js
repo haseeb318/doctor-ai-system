@@ -1,6 +1,13 @@
 import api from './api'
 
 const transcriptService = {
+  async listByConsultation(consultationId) {
+    const response = await api.get('/transcripts', {
+      params: { consultation_id: consultationId, skip: 0, limit: 100 },
+    })
+    return response.data
+  },
+
   async getByRecording(recordingId) {
     const response = await api.get(`/recordings/${recordingId}/transcription`)
     return response.data

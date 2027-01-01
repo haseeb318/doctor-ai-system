@@ -19,8 +19,15 @@ os.environ.setdefault("JWT_SECRET_KEY", "test-only-secret-key-for-automated-pyte
 from app.database import Base, get_db
 from app.main import app
 from app.models.audit_log import AuditLog
+from app.models.medical_extraction import MedicalExtraction
 from app.models.recording import AudioRecording
+from app.models.transcript import Transcript
 from app.models.user import User, UserRole
+from app.schemas.medical_extraction import MedicalExtractionData
+from app.services.medical_extraction_service import (
+    MedicalExtractionError,
+    parse_extraction_response,
+)
 from app.utils.security import hash_password
 
 
@@ -44,6 +51,10 @@ def test_context(monkeypatch, tmp_path):
     monkeypatch.setenv("RECORDINGS_STORAGE_DIR", str(tmp_path / "recordings"))
     monkeypatch.setattr(
         "app.services.gemini_transcription_service.SessionLocal",
+        TestingSessionLocal,
+    )
+    monkeypatch.setattr(
+        "app.services.medical_extraction_service.SessionLocal",
         TestingSessionLocal,
     )
 
@@ -670,6 +681,235 @@ def test_transcription_jobs_require_access_and_retry_failed_jobs(test_context, m
     assert retried.json()["transcription_status"] == "pending"
     assert client.get(transcription_url, headers=headers).json()["transcription_status"] == "failed"
     assert client.post(start_url, headers=headers).status_code == 409
+
+
+def test_medical_extraction_persists_corrections_and_invalidates_on_transcript_edit(
+    test_context,
+    monkeypatch,
+):
+    client, session_factory = test_context
+    doctor, headers = _register_and_login(client, "Dr. Extract", "extract@example.com")
+    _, other_headers = _register_and_login(client, "Dr. Other", "other-extract@example.com")
+    patient = client.post(
+        "/api/patients",
+        headers=headers,
+        json={
+            "full_name": "Extraction Patient",
+            "date_of_birth": "1990-08-12",
+            "gender": "Other",
+            "phone": "555-0700",
+        },
+    ).json()
+    consultation = client.post(
+        "/api/consultations",
+        headers=headers,
+        json={
+            "patient_id": patient["id"],
+            "doctor_id": doctor["id"],
+            "chief_complaint": "Medical extraction access and versioning",
+        },
+    ).json()
+    consultation_id = consultation["id"]
+    extract_url = f"/api/consultations/{consultation_id}/extract-medical-info"
+    result_url = f"/api/consultations/{consultation_id}/medical-extraction"
+
+    assert client.post(extract_url, headers=headers).status_code == 409
+
+    original_text = (
+        "Patient reports a moderate headache for three days and denies fever. "
+        "Patient currently takes metformin; no dosage was stated."
+    )
+    transcript = client.post(
+        "/api/transcripts",
+        headers=headers,
+        json={
+            "consultation_id": consultation_id,
+            "transcript_text": original_text,
+            "transcription_status": "completed",
+        },
+    )
+    assert transcript.status_code == 201
+    transcript_id = transcript.json()["id"]
+    assert client.post(extract_url, headers=other_headers).status_code == 403
+    assert client.get(result_url, headers=other_headers).status_code == 403
+
+    generated_data = MedicalExtractionData.model_validate(
+        {
+            "chief_complaint": {
+                "value": "Headache",
+                "source": "Patient-reported",
+                "context": "Patient's stated primary concern.",
+            },
+            "symptoms": [
+                {
+                    "name": "Headache",
+                    "duration": "three days",
+                    "severity": "moderate",
+                    "status": "Present",
+                    "source": "Patient-reported",
+                },
+                {
+                    "name": "Fever",
+                    "status": "Absent",
+                    "source": "Patient-reported",
+                    "context": "Patient denies fever.",
+                },
+            ],
+            "current_medications": [
+                {
+                    "name": "metformin",
+                    "status": "Current",
+                    "dosage": None,
+                    "source": "Patient-reported",
+                }
+            ],
+            "missing_information": ["Medication dosage"],
+        }
+    )
+    processed_transcripts = []
+
+    def extract_saved_text(text):
+        processed_transcripts.append(text)
+        return generated_data
+
+    monkeypatch.setattr(
+        "app.services.medical_extraction_service.extract_medical_information",
+        extract_saved_text,
+    )
+    queued = client.post(extract_url, headers=headers)
+    assert queued.status_code == 202
+    first_id = queued.json()["id"]
+    assert queued.json()["transcript_id"] == transcript_id
+
+    result = client.get(result_url, headers=headers)
+    assert result.status_code == 200
+    assert result.json()["extraction_status"] == "completed"
+    assert result.json()["source_transcript_text"] == original_text
+    assert result.json()["extracted_data"]["symptoms"][1]["status"] == "Absent"
+    assert result.json()["extracted_data"]["current_medications"][0]["dosage"] is None
+    assert processed_transcripts == [original_text]
+
+    duplicate = client.post(extract_url, headers=headers)
+    assert duplicate.status_code == 202
+    assert duplicate.json()["id"] == first_id
+
+    corrected_data = result.json()["extracted_data"]
+    corrected_data["symptoms"][0]["severity"] = "mild"
+    corrected = client.put(
+        f"/api/medical-extractions/{first_id}",
+        headers=headers,
+        json={"corrected_data": corrected_data},
+    )
+    assert corrected.status_code == 200
+    assert corrected.json()["extracted_data"]["symptoms"][0]["severity"] == "moderate"
+    assert corrected.json()["corrected_data"]["symptoms"][0]["severity"] == "mild"
+
+    updated_text = "Patient reports a mild headache for three days and denies fever."
+    transcript_update = client.put(
+        f"/api/transcripts/{transcript_id}",
+        headers=headers,
+        json={"corrected_text": updated_text},
+    )
+    assert transcript_update.status_code == 200
+    outdated = client.get(result_url, headers=headers)
+    assert outdated.json()["is_outdated"] is True
+    assert client.put(
+        f"/api/medical-extractions/{first_id}",
+        headers=headers,
+        json={"corrected_data": corrected_data},
+    ).status_code == 409
+
+    regenerated = client.post(extract_url, headers=headers)
+    assert regenerated.status_code == 202
+    assert regenerated.json()["id"] != first_id
+    latest = client.get(result_url, headers=headers)
+    assert latest.json()["extraction_status"] == "completed"
+    assert latest.json()["source_transcript_text"] == updated_text
+    assert latest.json()["is_outdated"] is False
+    assert processed_transcripts == [original_text, updated_text]
+
+    db = session_factory()
+    previous = db.get(MedicalExtraction, first_id)
+    assert previous.is_outdated is True
+    assert previous.extracted_data["symptoms"][0]["severity"] == "moderate"
+    assert previous.corrected_data["symptoms"][0]["severity"] == "mild"
+    db.close()
+
+
+def test_medical_extraction_failure_and_response_validation(test_context, monkeypatch):
+    client, session_factory = test_context
+    doctor, headers = _register_and_login(client, "Dr. Extraction Failure", "extract-fail@example.com")
+    patient = client.post(
+        "/api/patients",
+        headers=headers,
+        json={
+            "full_name": "Failure Patient",
+            "date_of_birth": "1990-08-12",
+            "gender": "Other",
+            "phone": "555-0800",
+        },
+    ).json()
+    consultation = client.post(
+        "/api/consultations",
+        headers=headers,
+        json={
+            "patient_id": patient["id"],
+            "doctor_id": doctor["id"],
+            "chief_complaint": "Gemini configuration failure",
+        },
+    ).json()
+    consultation_id = consultation["id"]
+    db = session_factory()
+    empty_transcript = Transcript(
+        consultation_id=consultation_id,
+        transcript_text="",
+        transcription_status="completed",
+    )
+    db.add(empty_transcript)
+    db.commit()
+    empty_transcript_id = empty_transcript.id
+    db.close()
+    assert client.post(
+        f"/api/consultations/{consultation_id}/extract-medical-info",
+        headers=headers,
+    ).status_code == 422
+    db = session_factory()
+    db.delete(db.get(Transcript, empty_transcript_id))
+    db.commit()
+    db.close()
+
+    client.post(
+        "/api/transcripts",
+        headers=headers,
+        json={
+            "consultation_id": consultation_id,
+            "transcript_text": "Synthetic transcript for failure-path testing.",
+        },
+    )
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+
+    queued = client.post(
+        f"/api/consultations/{consultation_id}/extract-medical-info",
+        headers=headers,
+    )
+    assert queued.status_code == 202
+    failed = client.get(
+        f"/api/consultations/{consultation_id}/medical-extraction",
+        headers=headers,
+    )
+    assert failed.status_code == 200
+    assert failed.json()["extraction_status"] == "failed"
+    assert "not configured" in failed.json()["error_message"]
+
+    parsed = parse_extraction_response(
+        '{"symptoms":[{"name":"fever","status":"Absent",'
+        '"source":"Patient-reported","context":"Denies fever."}]}'
+    )
+    assert parsed.symptoms[0].status == "Absent"
+    with pytest.raises(MedicalExtractionError):
+        parse_extraction_response('{"diagnosis":"invented"}')
+    with pytest.raises(MedicalExtractionError):
+        parse_extraction_response("")
 
 
 def test_invalid_request_validation(test_context):

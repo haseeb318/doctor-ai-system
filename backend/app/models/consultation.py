@@ -63,5 +63,10 @@ class Consultation(Base):
     doctor = relationship("User", back_populates="consultations")
     recordings = relationship("AudioRecording", back_populates="consultation", passive_deletes=True)
     transcripts = relationship("Transcript", back_populates="consultation", passive_deletes=True)
+    medical_extractions = relationship(
+        "MedicalExtraction",
+        back_populates="consultation",
+        passive_deletes=True,
+    )
     clinical_notes = relationship("ClinicalNote", back_populates="consultation", passive_deletes=True)
     prescriptions = relationship("Prescription", back_populates="consultation", passive_deletes=True)
