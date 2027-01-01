@@ -414,29 +414,36 @@
 
 ---
 
-## 9. Recording & Transcript Metadata Test Cases
+## 9. Audio Recordings & Transcript Test Cases
 
-### TC-REC-01: Store Recording Metadata
-- **Endpoint:** `POST /api/recordings`
+### TC-REC-01: Upload Audio to an Authorized Consultation
+- **Endpoint:** `POST /api/recordings/upload`
 - **Auth:** `TOKEN_1`
-- **Body:**
-  ```json
-  {
-    "consultation_id": 1,
-    "file_path": "private_storage/audio/demo_session.wav",
-    "file_name": "demo_session.wav",
-    "duration_seconds": 95.5,
-    "file_size": 1024000,
-    "recording_status": "uploaded"
-  }
-  ```
+- **Body type:** `multipart/form-data`
+- **Fields:** `consultation_id` (an authorized consultation ID), `file` (WAV, MP3, M4A, or WebM), and optional `duration_seconds`.
 - **Expected Status:** `201 Created`
-- **Verify:** Save returned `id` as `RECORDING_ID`.
+- **Verify:** Save returned `id` as `RECORDING_ID`; response includes detected `mime_type` and does not expose a storage path.
 
-### TC-REC-02: IDOR Check — Doctor B Cannot Access Recording Metadata
-- **Endpoint:** `GET /api/recordings/{RECORDING_ID}`
-- **Auth:** `TOKEN_2`
+### TC-REC-02: Reject Invalid Audio
+- Try an unsupported extension, supported extension with mismatched bytes, and an empty file.
+- **Expected Status:** `415 Unsupported Media Type` for unsupported/mismatched content; `400 Bad Request` for empty files.
+
+### TC-REC-03: IDOR Check — Doctor B Cannot Access Recording
+- Try `GET /api/recordings/{RECORDING_ID}` and `GET /api/recordings/{RECORDING_ID}/audio` using `TOKEN_2`.
 - **Expected Status:** `403 Forbidden`
+
+### TC-REC-04: List and Play Authorized Audio
+- **Endpoints:** `GET /api/recordings?consultation_id={CONSULTATION_ID}` and `GET /api/recordings/{RECORDING_ID}/audio`
+- **Auth:** `TOKEN_1`
+- **Expected Status:** `200 OK`; playback returns the detected media type and is private/no-store.
+
+### TC-REC-05: Remove Audio
+- **Endpoint:** `DELETE /api/recordings/{RECORDING_ID}`
+- **Auth:** `TOKEN_1`
+- **Default behavior:** Archives the recording and retains its private file. `RECORDINGS_DELETE_MODE=delete` permanently deletes the file and metadata; failed file deletion remains pending and can be retried.
+- **Verify:** Removed recordings no longer appear in lists or play.
+
+Audio storage defaults to `backend/storage/recordings` and is configurable with `RECORDINGS_STORAGE_DIR`. The backend upload limit defaults to 50 MiB (`MAX_AUDIO_UPLOAD_BYTES=52428800`); match the frontend limit with `VITE_MAX_AUDIO_UPLOAD_MB=50`. Apply the MIME metadata migration with `alembic upgrade head`.
 
 ### TC-TR-01: Store Transcript Metadata/Text
 - **Endpoint:** `POST /api/transcripts`

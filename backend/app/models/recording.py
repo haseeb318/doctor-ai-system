@@ -23,6 +23,7 @@ class AudioRecording(Base):
     file_name: Mapped[str] = mapped_column(String(255), nullable=False)
     duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     file_size: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    mime_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
     recording_status: Mapped[str] = mapped_column(String(50), nullable=False, default="uploaded")
     created_at: Mapped[DateTime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

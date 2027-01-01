@@ -1,16 +1,12 @@
-# React + Vite
+# Doctor AI Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React and Vite client for the AI-Powered Doctor's Note Taker & Prescription System.
 
-Currently, two official plugins are available:
+## Audio recordings
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- Open a consultation and select **Recordings**. Confirm the patient has been informed and consented before starting a microphone recording.
+- Record, pause, resume, stop, preview, and save audio, or select an existing recording to upload.
+- Playback uses the authenticated backend endpoint; storage URLs are never exposed to the browser.
+- Supported audio formats are WAV, MP3, M4A, and WebM. Set `VITE_MAX_AUDIO_UPLOAD_MB` in `.env` (default: 50 MiB) to match the backend upload limit.
 
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+Run the frontend with `npm run dev`; use `npm run lint` and `npm run build` for checks.

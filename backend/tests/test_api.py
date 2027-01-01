@@ -5,6 +5,7 @@ so tests never modify PostgreSQL production/development data.
 """
 
 import os
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 import pytest
@@ -18,12 +19,13 @@ os.environ.setdefault("JWT_SECRET_KEY", "test-only-secret-key-for-automated-pyte
 from app.database import Base, get_db
 from app.main import app
 from app.models.audit_log import AuditLog
+from app.models.recording import AudioRecording
 from app.models.user import User, UserRole
 from app.utils.security import hash_password
 
 
 @pytest.fixture()
-def test_context():
+def test_context(monkeypatch, tmp_path):
     """Provide an isolated TestClient and database session per test."""
     engine = create_engine(
         "sqlite:///:memory:",
@@ -39,6 +41,7 @@ def test_context():
 
     TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
     Base.metadata.create_all(bind=engine)
+    monkeypatch.setenv("RECORDINGS_STORAGE_DIR", str(tmp_path / "recordings"))
 
     def _override_get_db():
         db = TestingSessionLocal()
@@ -428,32 +431,62 @@ def test_clinical_notes_and_prescriptions_approval_workflow(test_context):
     assert s["notes_pending_approval"] == 0
     assert s["approved_prescriptions_count"] == 1
 
-    # Recording and transcript metadata endpoints enforce consultation ownership
+    # Recording upload stores private audio and enforces consultation ownership
     rec = client.post(
-        "/api/recordings",
+        "/api/recordings/upload",
         headers=headers,
-        json={
-            "consultation_id": con["id"],
-            "file_path": "private_storage/audio/test.wav",
-            "file_name": "test.wav",
-            "file_size": 1024,
-        },
+        data={"consultation_id": str(con["id"]), "duration_seconds": "2.5"},
+        files={"file": ("test.webm", b"\x1a\x45\xdf\xa3audio data", "audio/webm")},
     )
     assert rec.status_code == 201
-    assert client.get(f"/api/recordings/{rec.json()['id']}", headers=other_headers).status_code == 403
+    recording_data = rec.json()
+    assert recording_data["consultation_id"] == con["id"]
+    assert recording_data["file_size"] == len(b"\x1a\x45\xdf\xa3audio data")
+    assert recording_data["mime_type"] == "audio/webm"
+    assert "file_path" not in recording_data
+    rec_id = recording_data["id"]
+    assert client.post(
+        "/api/recordings/upload",
+        data={"consultation_id": str(con["id"])},
+        files={"file": ("test.webm", b"\x1a\x45\xdf\xa3audio data", "audio/webm")},
+    ).status_code == 401
+    assert client.post(
+        "/api/recordings/upload",
+        headers=other_headers,
+        data={"consultation_id": str(con["id"])},
+        files={"file": ("test.webm", b"\x1a\x45\xdf\xa3audio data", "audio/webm")},
+    ).status_code == 403
+    assert client.get(f"/api/recordings/{rec_id}", headers=other_headers).status_code == 403
+    assert client.get(f"/api/recordings/{rec_id}/audio", headers=other_headers).status_code == 403
+    assert client.get(
+        f"/api/recordings?consultation_id={con['id']}", headers=headers
+    ).json()[0]["id"] == rec_id
+    streamed = client.get(f"/api/recordings/{rec_id}/audio", headers=headers)
+    assert streamed.status_code == 200
+    assert streamed.content == b"\x1a\x45\xdf\xa3audio data"
+    assert streamed.headers["content-type"].startswith("audio/webm")
+    assert streamed.headers["cache-control"] == "private, no-store"
 
     tr = client.post(
         "/api/transcripts",
         headers=headers,
         json={
             "consultation_id": con["id"],
-            "recording_id": rec.json()["id"],
+            "recording_id": rec_id,
             "transcript_text": "Sample placeholder transcript.",
             "language": "en",
         },
     )
     assert tr.status_code == 201
     assert client.get(f"/api/transcripts/{tr.json()['id']}", headers=other_headers).status_code == 403
+
+    archived = client.delete(f"/api/recordings/{rec_id}", headers=headers)
+    assert archived.status_code == 200
+    assert archived.json()["recording_status"] == "archived"
+    assert client.get(f"/api/recordings/{rec_id}/audio", headers=headers).status_code == 404
+    assert client.get(
+        f"/api/recordings?consultation_id={con['id']}", headers=headers
+    ).json() == []
 
     # Cancel prescription preserves record
     cancelled_rx = client.post(f"/api/prescriptions/{rx_id}/cancel", headers=headers)
@@ -470,6 +503,98 @@ def test_clinical_notes_and_prescriptions_approval_workflow(test_context):
     assert "CLINICAL_NOTE_APPROVED" in actions
     assert "PRESCRIPTION_APPROVED" in actions
     assert "PRESCRIPTION_CANCELLED" in actions
+
+
+def test_recording_upload_rejects_invalid_and_empty_files(test_context, monkeypatch):
+    client, session_factory = test_context
+    doctor, headers = _register_and_login(client, "Dr. Audio", "audio@example.com")
+    patient = client.post(
+        "/api/patients",
+        headers=headers,
+        json={
+            "full_name": "Audio Patient",
+            "date_of_birth": "1988-04-12",
+            "gender": "Other",
+            "phone": "555-0500",
+        },
+    ).json()
+    consultation = client.post(
+        "/api/consultations",
+        headers=headers,
+        json={
+            "patient_id": patient["id"],
+            "doctor_id": doctor["id"],
+            "chief_complaint": "Audio validation",
+        },
+    ).json()
+    url = "/api/recordings/upload"
+    form_data = {"consultation_id": str(consultation["id"])}
+
+    invalid_extension = client.post(
+        url, headers=headers, data=form_data,
+        files={"file": ("note.txt", b"not audio", "text/plain")},
+    )
+    assert invalid_extension.status_code == 415
+
+    invalid_content = client.post(
+        url, headers=headers, data=form_data,
+        files={"file": ("note.wav", b"not audio", "audio/wav")},
+    )
+    assert invalid_content.status_code == 415
+
+    empty_file = client.post(
+        url, headers=headers, data=form_data,
+        files={"file": ("empty.webm", b"", "audio/webm")},
+    )
+    assert empty_file.status_code == 400
+
+    monkeypatch.setattr("app.routes.recordings.MAX_UPLOAD_BYTES", 8)
+    oversized = client.post(
+        url, headers=headers, data=form_data,
+        files={"file": ("large.webm", b"\x1a\x45\xdf\xa3" + b"x" * 9, "audio/webm")},
+    )
+    assert oversized.status_code == 413
+
+    storage_dir = Path(os.environ["RECORDINGS_STORAGE_DIR"])
+    assert list(storage_dir.iterdir()) == []
+    db = session_factory()
+    assert db.query(AudioRecording).count() == 0
+    db.close()
+
+    monkeypatch.setattr("app.routes.recordings.MAX_UPLOAD_BYTES", 16)
+    monkeypatch.setattr("app.routes.recordings.DELETE_MODE", "delete")
+    valid_audio = b"\x1a\x45\xdf\xa3audio"
+    uploaded = client.post(
+        url, headers=headers, data=form_data,
+        files={"file": ("saved.webm", valid_audio, "audio/webm")},
+    )
+    assert uploaded.status_code == 201
+    assert len(list(storage_dir.iterdir())) == 1
+
+    deleted = client.delete(f"/api/recordings/{uploaded.json()['id']}", headers=headers)
+    assert deleted.status_code == 200
+    assert deleted.json()["recording_status"] == "deleted"
+    assert list(storage_dir.iterdir()) == []
+    assert client.get(
+        f"/api/recordings/{uploaded.json()['id']}", headers=headers
+    ).status_code == 404
+    db = session_factory()
+    assert db.query(AudioRecording).count() == 0
+    db.close()
+
+    supported_samples = [
+        ("sample.wav", b"RIFF\x04\x00\x00\x00WAVEdata", "audio/wav"),
+        ("sample.mp3", b"ID3audio", "audio/mpeg"),
+        ("sample.m4a", b"\x00\x00\x00\x18ftypM4A ", "audio/mp4"),
+        ("sample.webm", b"\x1a\x45\xdf\xa3audio", "audio/webm"),
+    ]
+    for filename, content, expected_type in supported_samples:
+        response = client.post(
+            url, headers=headers, data=form_data,
+            files={"file": (filename, content, expected_type)},
+        )
+        assert response.status_code == 201
+        assert response.json()["mime_type"] == expected_type
 
 
 def test_invalid_request_validation(test_context):

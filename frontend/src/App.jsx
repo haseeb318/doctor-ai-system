@@ -8,6 +8,7 @@ import Consultations from './pages/Consultations'
 import ClinicalNotes from './pages/ClinicalNotes'
 import Prescriptions from './pages/Prescriptions'
 import Settings from './pages/Settings'
+import ConsultationRecording from './pages/ConsultationRecording'
 
 function App() {
   return (
@@ -36,6 +37,14 @@ function App() {
             element={
               <ProtectedRoute>
                 <Consultations />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/consultations/:consultationId/recordings"
+            element={
+              <ProtectedRoute>
+                <ConsultationRecording />
               </ProtectedRoute>
             }
           />

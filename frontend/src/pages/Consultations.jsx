@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useLocation } from 'react-router-dom'
-import { Plus, Search, Eye, Pencil, Loader2, AlertCircle } from 'lucide-react'
+import { useLocation, useNavigate } from 'react-router-dom'
+import { Plus, Search, Eye, Pencil, Loader2, AlertCircle, Mic } from 'lucide-react'
 import DashboardLayout from '../components/layout/DashboardLayout'
 import Button from '../components/common/Button'
 import DataTable from '../components/common/DataTable'
@@ -23,6 +23,7 @@ function formatDate(value) {
 function Consultations() {
   const { user } = useAuth()
   const location = useLocation()
+  const navigate = useNavigate()
 
   const [consultations, setConsultations] = useState([])
   const [patients, setPatients] = useState([])
@@ -343,6 +344,16 @@ function Consultations() {
               >
                 <Pencil className="h-3.5 w-3.5" />
                 Edit Details
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  navigate(`/consultations/${selectedConsultation.id}/recordings`)
+                }
+              >
+                <Mic className="h-3.5 w-3.5" />
+                Recordings
               </Button>
               {selectedConsultation.status === 'created' && (
                 <Button

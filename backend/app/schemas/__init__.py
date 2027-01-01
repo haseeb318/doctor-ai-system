@@ -24,7 +24,7 @@ from app.schemas.prescription import (
     PrescriptionResponse,
     PrescriptionUpdate,
 )
-from app.schemas.recording import AudioRecordingBase, AudioRecordingCreate, AudioRecordingResponse
+from app.schemas.recording import AudioRecordingBase, AudioRecordingResponse
 from app.schemas.transcript import (
     TranscriptBase,
     TranscriptCreate,
@@ -38,7 +38,6 @@ __all__ = [
     "AuditLogCreate",
     "AuditLogResponse",
     "AudioRecordingBase",
-    "AudioRecordingCreate",
     "AudioRecordingResponse",
     "ClinicalNoteBase",
     "ClinicalNoteCreate",
