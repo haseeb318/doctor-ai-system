@@ -1,20 +1,28 @@
 """Clinical notes (SOAP) API routes."""
 
 from datetime import datetime, timezone
+from io import BytesIO
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import StreamingResponse
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.models.audit_log import AuditLog
 from app.models.clinical_note import ClinicalNote, ClinicalNoteStatus
+from app.models.consultation import Consultation
+from app.models.patient import Patient
 from app.models.user import User, UserRole
 from app.schemas.clinical_note import (
     ClinicalNoteCreate,
     ClinicalNoteResponse,
     ClinicalNoteUpdate,
 )
-from app.services.audit_service import log_activity
+from app.schemas.soap_note import SoapNoteContent
 from app.services.consultation_service import get_consultation_or_404
+from app.services.audit_service import log_activity
+from app.services.soap_note_service import format_soap_section, soap_note_is_outdated
 from app.utils.dependencies import require_doctor_or_admin
 
 router = APIRouter(prefix="/api/clinical-notes", tags=["Clinical Notes"])
@@ -55,6 +63,8 @@ def create_clinical_note(
         # New notes always start as draft; approval requires the explicit /approve endpoint
         status=ClinicalNoteStatus.DRAFT,
         approved_at=None,
+        review_status="draft",
+        generation_status="completed",
     )
     db.add(note)
     db.commit()
@@ -122,24 +132,69 @@ def update_clinical_note(
         )
 
     updates = payload.model_dump(exclude_unset=True)
+    soap_content = updates.pop("soap_content", None)
+    requested_review_status = updates.pop("review_status", None)
     # Prevent bypassing the /approve endpoint through PUT
     updates.pop("status", None)
     updates.pop("approved_at", None)
 
+    is_generated = note.transcript_id is not None
+    if is_generated and updates:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Generated SOAP notes must be edited using the structured soap_content field.",
+        )
+    if is_generated and (soap_content is not None or requested_review_status is not None):
+        if note.generation_status != "completed":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Only completed SOAP notes can be edited or reviewed.",
+            )
+        if soap_note_is_outdated(db, note):
+            note.is_outdated = True
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This SOAP note is outdated. Regenerate it before editing or reviewing.",
+            )
+        if soap_content is not None and requested_review_status == "under_review":
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Save SOAP edits as a draft, then mark the saved version under review.",
+            )
+        if soap_content is not None:
+            content = (
+                soap_content.model_dump(mode="json")
+                if hasattr(soap_content, "model_dump")
+                else dict(soap_content)
+            )
+            note.corrected_soap = content
+            note.subjective = format_soap_section(content, "subjective")
+            note.objective = format_soap_section(content, "objective")
+            note.assessment = format_soap_section(content, "assessment")
+            note.plan = format_soap_section(content, "plan")
+            note.review_status = "draft"
+        if requested_review_status is not None:
+            note.review_status = requested_review_status
+
     for field, value in updates.items():
         setattr(note, field, value)
 
+    action = "SOAP_NOTE_EDITED" if is_generated and soap_content is not None else "CLINICAL_NOTE_UPDATED"
+    if is_generated and requested_review_status == "under_review":
+        action = "SOAP_NOTE_REVIEW_STARTED"
+    db.add(
+        AuditLog(
+            user_id=current_user.id,
+            action=action,
+            entity_type="clinical_note",
+            entity_id=note.id,
+            details=f"Updated clinical note {note.id}",
+        )
+    )
     db.commit()
     db.refresh(note)
 
-    log_activity(
-        db,
-        user_id=current_user.id,
-        action="CLINICAL_NOTE_UPDATED",
-        entity_type="clinical_note",
-        entity_id=note.id,
-        details=f"Updated draft fields: {', '.join(sorted(updates.keys())) or 'none'}",
-    )
     return note
 
 
@@ -157,17 +212,87 @@ def approve_clinical_note(
             detail="Clinical note is already approved",
         )
 
+    if note.transcript_id is not None:
+        if note.generation_status != "completed":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="SOAP generation must complete before the note can be approved.",
+            )
+        if soap_note_is_outdated(db, note):
+            note.is_outdated = True
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This SOAP note is outdated. Regenerate it before approval.",
+            )
+        if note.review_status != "under_review":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Mark the current SOAP draft under review before approving it.",
+            )
+        content = note.corrected_soap or note.generated_soap
+        try:
+            SoapNoteContent.model_validate(content)
+        except ValidationError as error:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The SOAP note has unresolved validation errors and cannot be approved.",
+            ) from error
+
     note.status = ClinicalNoteStatus.APPROVED
+    note.review_status = "approved"
     note.approved_at = datetime.now(timezone.utc)
+    note.approved_by_user_id = current_user.id
+    db.add(
+        AuditLog(
+            user_id=current_user.id,
+            action="SOAP_NOTE_APPROVED" if note.transcript_id is not None else "CLINICAL_NOTE_APPROVED",
+            entity_type="clinical_note",
+            entity_id=note.id,
+            details=f"Approved clinical note for consultation {note.consultation_id}",
+        )
+    )
     db.commit()
     db.refresh(note)
 
-    log_activity(
-        db,
-        user_id=current_user.id,
-        action="CLINICAL_NOTE_APPROVED",
-        entity_type="clinical_note",
-        entity_id=note.id,
-        details=f"Approved clinical note for consultation {note.consultation_id}",
-    )
     return note
+
+
+@router.get("/{note_id}/pdf")
+def export_clinical_note_pdf(
+    note_id: int,
+    current_user: User = Depends(require_doctor_or_admin),
+    db: Session = Depends(get_db),
+):
+    """Create a private PDF export for an authorized clinical note."""
+    note = _get_note_or_404(db, note_id, current_user)
+    consultation = get_consultation_or_404(db, note.consultation_id, current_user)
+    if note.generation_status != "completed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only completed clinical notes can be exported.",
+        )
+    if note.transcript_id is not None and soap_note_is_outdated(db, note):
+        if not note.is_outdated:
+            note.is_outdated = True
+            db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This SOAP note is outdated and cannot be exported as a current note.",
+        )
+
+    patient = db.query(Patient).filter(Patient.id == consultation.patient_id).first()
+    doctor = db.query(User).filter(User.id == note.doctor_id).first()
+    if patient is None or doctor is None:
+        raise HTTPException(status_code=404, detail="Clinical note details are unavailable")
+    from app.services.clinical_note_pdf_service import render_clinical_note_pdf
+
+    pdf_content = render_clinical_note_pdf(note, consultation, patient, doctor)
+    return StreamingResponse(
+        BytesIO(pdf_content),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="clinical-note-{note.id}.pdf"',
+            "Cache-Control": "private, no-store",
+        },
+    )

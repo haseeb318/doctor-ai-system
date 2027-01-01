@@ -12,6 +12,7 @@ from app.schemas.transcript import TranscriptCreate, TranscriptResponse, Transcr
 from app.services.audit_service import log_activity
 from app.services.consultation_service import get_consultation_or_404
 from app.services.medical_extraction_service import invalidate_medical_extractions
+from app.services.soap_note_service import invalidate_soap_notes
 from app.utils.dependencies import require_doctor_or_admin
 
 router = APIRouter(prefix="/api/transcripts", tags=["Transcripts"])
@@ -44,6 +45,7 @@ def create_transcript(
     db.add(transcript)
     db.flush()
     invalidate_medical_extractions(db, consultation.id)
+    invalidate_soap_notes(db, consultation.id)
     db.commit()
     db.refresh(transcript)
 
@@ -125,6 +127,7 @@ def update_transcript(
         transcript.corrected_text = value.strip() if value is not None else None
 
     invalidate_medical_extractions(db, transcript.consultation_id)
+    invalidate_soap_notes(db, transcript.consultation_id)
     db.commit()
     db.refresh(transcript)
     log_activity(

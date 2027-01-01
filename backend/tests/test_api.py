@@ -24,10 +24,12 @@ from app.models.recording import AudioRecording
 from app.models.transcript import Transcript
 from app.models.user import User, UserRole
 from app.schemas.medical_extraction import MedicalExtractionData
+from app.schemas.soap_note import SoapNoteContent
 from app.services.medical_extraction_service import (
     MedicalExtractionError,
     parse_extraction_response,
 )
+from app.services.soap_note_service import SoapGenerationError
 from app.utils.security import hash_password
 
 
@@ -55,6 +57,10 @@ def test_context(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(
         "app.services.medical_extraction_service.SessionLocal",
+        TestingSessionLocal,
+    )
+    monkeypatch.setattr(
+        "app.services.soap_note_service.SessionLocal",
         TestingSessionLocal,
     )
 
@@ -910,6 +916,193 @@ def test_medical_extraction_failure_and_response_validation(test_context, monkey
         parse_extraction_response('{"diagnosis":"invented"}')
     with pytest.raises(MedicalExtractionError):
         parse_extraction_response("")
+
+
+def test_soap_generation_edit_approval_pdf_and_source_invalidation(test_context, monkeypatch):
+    client, _ = test_context
+    doctor, headers = _register_and_login(client, "Dr. SOAP", "soap@example.com")
+    _, other_headers = _register_and_login(client, "Dr. Other SOAP", "other-soap@example.com")
+    patient = client.post(
+        "/api/patients",
+        headers=headers,
+        json={
+            "full_name": "SOAP Patient",
+            "date_of_birth": "1988-06-01",
+            "gender": "Other",
+            "phone": "555-0900",
+        },
+    ).json()
+    consultation = client.post(
+        "/api/consultations",
+        headers=headers,
+        json={
+            "patient_id": patient["id"],
+            "doctor_id": doctor["id"],
+            "chief_complaint": "SOAP authorization and versioning",
+        },
+    ).json()
+    consultation_id = consultation["id"]
+    transcript = client.post(
+        "/api/transcripts",
+        headers=headers,
+        json={
+            "consultation_id": consultation_id,
+            "transcript_text": "Patient reports headache. Doctor documents no fever.",
+            "transcription_status": "completed",
+        },
+    )
+    transcript_id = transcript.json()["id"]
+    extraction_data = MedicalExtractionData.model_validate(
+        {
+            "chief_complaint": {"value": "Headache", "source": "Patient-reported"},
+            "symptoms": [{"name": "Headache", "source": "Patient-reported"}],
+        }
+    )
+    monkeypatch.setattr(
+        "app.services.medical_extraction_service.extract_medical_information",
+        lambda _text: extraction_data,
+    )
+    monkeypatch.setattr(
+        "app.services.medical_extraction_service.get_gemini_model",
+        lambda: "test-gemini",
+    )
+    extraction = client.post(
+        f"/api/consultations/{consultation_id}/extract-medical-info",
+        headers=headers,
+    )
+    assert extraction.status_code == 202
+
+    original_soap = SoapNoteContent.model_validate(
+        {
+            "subjective": {
+                "chief_complaint": "Headache",
+                "symptoms": [{"text": "Headache", "source": "Patient-reported"}],
+            },
+            "objective": {
+                "other_findings": [{"text": "No fever documented.", "source": "Doctor-reported"}],
+            },
+            "assessment": {"clinical_impression": "No diagnosis documented."},
+            "plan": {},
+            "review_required": True,
+        }
+    )
+    monkeypatch.setattr(
+        "app.services.soap_note_service.get_gemini_model",
+        lambda: "test-gemini",
+    )
+    monkeypatch.setattr(
+        "app.services.soap_note_service.generate_soap_content",
+        lambda _text, _extraction: original_soap,
+    )
+
+    generate_url = f"/api/consultations/{consultation_id}/generate-soap"
+    result_url = f"/api/consultations/{consultation_id}/soap-note"
+    assert client.post(generate_url, headers=other_headers).status_code == 403
+    assert client.get(result_url, headers=other_headers).status_code == 403
+    generated = client.post(generate_url, headers=headers)
+    assert generated.status_code == 202, generated.text
+    note_id = generated.json()["id"]
+    result = client.get(result_url, headers=headers)
+    assert result.status_code == 200
+    assert result.json()["generation_status"] == "completed"
+    assert result.json()["transcript_id"] == transcript_id
+    assert result.json()["generated_soap"]["subjective"]["chief_complaint"] == "Headache"
+
+    def fail_soap_generation(_text, _extraction):
+        raise SoapGenerationError("Gemini is temporarily unavailable.")
+
+    monkeypatch.setattr(
+        "app.services.soap_note_service.generate_soap_content",
+        fail_soap_generation,
+    )
+    failed_job = client.post(
+        f"/api/soap-notes/{note_id}/regenerate",
+        headers=headers,
+    )
+    assert failed_job.status_code == 202
+    failed_note = client.get(
+        f"/api/clinical-notes/{failed_job.json()['id']}",
+        headers=headers,
+    )
+    assert failed_note.json()["generation_status"] == "failed"
+    assert failed_note.json()["generated_soap"] is None
+    assert "temporarily unavailable" in failed_note.json()["generation_error"]
+    monkeypatch.setattr(
+        "app.services.soap_note_service.generate_soap_content",
+        lambda _text, _extraction: original_soap,
+    )
+    retried_job = client.post(
+        f"/api/soap-notes/{failed_job.json()['id']}/regenerate",
+        headers=headers,
+    )
+    assert retried_job.status_code == 202
+    assert retried_job.json()["id"] != failed_job.json()["id"]
+    assert client.get(
+        f"/api/clinical-notes/{retried_job.json()['id']}",
+        headers=headers,
+    ).json()["generation_status"] == "completed"
+
+    corrected = original_soap.model_dump(mode="json")
+    corrected["subjective"]["chief_complaint"] = "Corrected headache description"
+    updated = client.put(
+        f"/api/clinical-notes/{note_id}",
+        headers=headers,
+        json={"soap_content": corrected, "review_status": "draft"},
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["generated_soap"]["subjective"]["chief_complaint"] == "Headache"
+    assert updated.json()["corrected_soap"]["subjective"]["chief_complaint"] == (
+        "Corrected headache description"
+    )
+    assert client.post(f"/api/clinical-notes/{note_id}/approve", headers=headers).status_code == 409
+
+    under_review = client.put(
+        f"/api/clinical-notes/{note_id}",
+        headers=headers,
+        json={"review_status": "under_review"},
+    )
+    assert under_review.status_code == 200
+    draft_pdf = client.get(f"/api/clinical-notes/{note_id}/pdf", headers=headers)
+    assert draft_pdf.status_code == 200
+    assert draft_pdf.headers["content-type"] == "application/pdf"
+    assert draft_pdf.content.startswith(b"%PDF")
+
+    approved = client.post(f"/api/clinical-notes/{note_id}/approve", headers=headers)
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved"
+    assert approved.json()["approved_by_user_id"] == doctor["id"]
+    assert client.put(
+        f"/api/clinical-notes/{note_id}",
+        headers=headers,
+        json={"soap_content": corrected},
+    ).status_code == 409
+
+    transcript_update = client.put(
+        f"/api/transcripts/{transcript_id}",
+        headers=headers,
+        json={"corrected_text": "Patient reports a mild headache. No fever."},
+    )
+    assert transcript_update.status_code == 200
+    stale = client.get(result_url, headers=headers)
+    assert stale.status_code == 200
+    assert stale.json()["is_outdated"] is True
+    assert client.get(f"/api/clinical-notes/{note_id}/pdf", headers=headers).status_code == 409
+    assert client.post(generate_url, headers=headers).status_code == 409
+
+    refreshed_extraction = client.post(
+        f"/api/consultations/{consultation_id}/extract-medical-info",
+        headers=headers,
+    )
+    assert refreshed_extraction.status_code == 202
+    regenerated = client.post(generate_url, headers=headers)
+    assert regenerated.status_code == 202
+    assert regenerated.json()["id"] != note_id
+    history = client.get(
+        f"/api/clinical-notes?consultation_id={consultation_id}&limit=100",
+        headers=headers,
+    )
+    assert history.status_code == 200
+    assert {item["id"] for item in history.json()} >= {note_id, regenerated.json()["id"]}
 
 
 def test_invalid_request_validation(test_context):

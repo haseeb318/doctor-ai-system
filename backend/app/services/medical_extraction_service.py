@@ -16,6 +16,7 @@ from app.services.gemini_client_service import (
     create_gemini_client,
     get_gemini_model,
 )
+from app.services.soap_note_service import invalidate_soap_notes
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +162,7 @@ def process_medical_extraction(extraction_id: int) -> None:
         extraction.model_name = model_name
         extraction.error_message = None
         extraction.extraction_status = "completed"
+        invalidate_soap_notes(db, extraction.consultation_id)
         db.commit()
         try:
             log_activity(

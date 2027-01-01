@@ -161,3 +161,22 @@ The `medical_extractions` PostgreSQL table uses JSONB for original and corrected
 The API key and model settings are reused from Step 6 (`GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_REQUEST_TIMEOUT_MS`); no frontend key is required. Extraction runs in an in-process FastAPI background task, so it is not durable across server restarts. Tests use an isolated SQLite database; live Gemini and PostgreSQL behavior should be verified separately using synthetic/non-sensitive transcripts and a configured key.
 
 Run the automated backend suite from `backend/` with `python -m pytest -q`. It tests schema validation, authorization, failure handling, transcript-version invalidation, persistence, and preservation of original extraction data using an isolated SQLite test database; it does not call Gemini.
+
+## SOAP Note Generation, Review, and PDF Export
+
+The consultation recordings page can queue a structured SOAP draft from the latest completed saved transcript and its current completed medical extraction. The backend sends both source versions to the already configured Gemini model and validates the JSON response with Pydantic. It does not create prescriptions or make independent diagnoses or treatment recommendations. The interface shows the transcript and extraction nearby, labels AI output as a draft, and requires a doctor to review the contents before approval.
+
+SOAP endpoints:
+
+- `POST /api/consultations/{consultation_id}/generate-soap` — queue generation; requires current transcript and extraction versions.
+- `GET /api/consultations/{consultation_id}/soap-note` — retrieve the latest generated version and its status.
+- `POST /api/soap-notes/{note_id}/regenerate` — create a new version without overwriting prior notes.
+- `PUT /api/clinical-notes/{note_id}` — edit the generated structured SOAP content or mark the saved version under review. The original AI content is retained separately.
+- `POST /api/clinical-notes/{note_id}/approve` — approve a current, completed SOAP draft after it has been marked under review.
+- `GET /api/clinical-notes/{note_id}/pdf` — download a privately generated PDF. Draft exports are prominently labeled unapproved; outdated versions cannot be exported as current.
+
+Step 8 extends the existing `clinical_notes` table; it does not create a second note table. The Alembic migration adds transcript/extraction source references and snapshots, structured original/corrected JSONB, model and generation status, freshness hashes, review status, and approval actor. Apply it using `alembic upgrade head` from `backend/`. PDF generation uses ReportLab (installed through `pip install -r requirements.txt`) and renders in memory; no PDF file or public URL is stored.
+
+Changing a transcript or extraction marks generated SOAP notes outdated. The API also checks source IDs and hashes before edits, approval, and export. Regeneration creates a separate note row, preserving prior and approved versions. Generation and review actions are recorded in the audit log without storing transcript/audio contents there. Gemini calls run in FastAPI's in-process background task mechanism, not a durable queue; a process restart may interrupt work. Gemini availability, quotas, data-processing terms, and costs depend on the configured account/model. Verify applicable clinical, institutional, privacy, and consent requirements before processing real patient data.
+
+The SOAP APIs, schema validation, access controls, source invalidation, approval lifecycle, and PDF output are covered by the backend test suite. Tests use SQLite and mocked Gemini behavior; they do not verify a live Gemini request or PostgreSQL-specific JSONB behavior. The UI build and lint commands are `npm run build` and `npm run lint` from `frontend/`.

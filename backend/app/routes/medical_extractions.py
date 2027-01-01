@@ -22,6 +22,7 @@ from app.services.medical_extraction_service import (
     process_medical_extraction,
     transcript_content_hash,
 )
+from app.services.soap_note_service import invalidate_soap_notes
 from app.utils.dependencies import require_doctor_or_admin
 
 consultation_router = APIRouter(prefix="/api/consultations", tags=["Medical Extraction"])
@@ -110,6 +111,7 @@ def create_medical_extraction(
         return previous
 
     invalidate_medical_extractions(db, consultation.id)
+    invalidate_soap_notes(db, consultation.id)
     extraction = MedicalExtraction(
         consultation_id=consultation.id,
         transcript_id=transcript.id,
@@ -196,6 +198,7 @@ def update_medical_extraction(
         )
 
     extraction.corrected_data = payload.corrected_data.model_dump(mode="json")
+    invalidate_soap_notes(db, extraction.consultation_id)
     db.add(
         AuditLog(
             user_id=current_user.id,

@@ -18,6 +18,7 @@ from app.routes.medical_extractions import (
 from app.routes.patients import router as patients_router
 from app.routes.prescriptions import router as prescriptions_router
 from app.routes.recordings import router as recordings_router
+from app.routes.soap_notes import router as soap_notes_router
 from app.routes.transcripts import router as transcripts_router
 from app.routes.users import router as users_router
 
@@ -60,5 +61,6 @@ app.include_router(medical_extraction_router)
 app.include_router(recordings_router)
 app.include_router(transcripts_router)
 app.include_router(clinical_notes_router)
+app.include_router(soap_notes_router)
 app.include_router(prescriptions_router)
 app.include_router(dashboard_router)

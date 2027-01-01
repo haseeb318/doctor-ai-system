@@ -16,6 +16,7 @@ from app.services.gemini_client_service import (
     get_gemini_model,
 )
 from app.services.medical_extraction_service import invalidate_medical_extractions
+from app.services.soap_note_service import invalidate_soap_notes
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +131,7 @@ def process_transcription_job(transcript_id: int) -> None:
         transcript.error_message = None
         transcript.transcription_status = "completed"
         invalidate_medical_extractions(db, transcript.consultation_id)
+        invalidate_soap_notes(db, transcript.consultation_id)
         db.commit()
     except GeminiTranscriptionError as error:
         _mark_transcription_failed(db, transcript_id, str(error))

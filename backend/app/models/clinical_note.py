@@ -2,7 +2,21 @@
 
 import enum
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Integer, Text, func
+from typing import Any
+
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Integer,
+    JSON,
+    String,
+    Text,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -37,6 +51,44 @@ class ClinicalNote(Base):
     objective: Mapped[str] = mapped_column(Text, nullable=False, default="")
     assessment: Mapped[str] = mapped_column(Text, nullable=False, default="")
     plan: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    transcript_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("transcripts.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    medical_extraction_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("medical_extractions.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    generated_soap: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=True,
+    )
+    corrected_soap: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=True,
+    )
+    source_transcript_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_extraction_data: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=True,
+    )
+    generation_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="completed", server_default="completed"
+    )
+    review_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="draft", server_default="draft"
+    )
+    model_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    generation_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_transcript_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_extraction_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    is_outdated: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     status: Mapped[ClinicalNoteStatus] = mapped_column(
         Enum(
             ClinicalNoteStatus,
@@ -48,6 +100,12 @@ class ClinicalNote(Base):
         index=True,
     )
     approved_at: Mapped[DateTime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    approved_by_user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     created_at: Mapped[DateTime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -60,4 +118,7 @@ class ClinicalNote(Base):
 
     # Relationships
     consultation = relationship("Consultation", back_populates="clinical_notes")
-    doctor = relationship("User", back_populates="clinical_notes")
+    doctor = relationship("User", back_populates="clinical_notes", foreign_keys=[doctor_id])
+    approved_by = relationship("User", foreign_keys=[approved_by_user_id])
+    transcript = relationship("Transcript")
+    medical_extraction = relationship("MedicalExtraction")

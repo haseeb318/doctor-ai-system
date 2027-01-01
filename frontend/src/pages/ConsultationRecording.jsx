@@ -5,6 +5,7 @@ import AudioPlayer from '../components/audio/AudioPlayer'
 import AudioRecorder from '../components/audio/AudioRecorder'
 import AudioUploader from '../components/audio/AudioUploader'
 import MedicalExtractionPanel from '../components/consultations/MedicalExtractionPanel'
+import SoapNotePanel from '../components/consultations/SoapNotePanel'
 import TranscriptionPanel from '../components/audio/TranscriptionPanel'
 import Button from '../components/common/Button'
 import DashboardLayout from '../components/layout/DashboardLayout'
@@ -229,6 +230,11 @@ function ConsultationRecordingPage({ consultationId }) {
               )}
             </section>
             <MedicalExtractionPanel
+              consultationId={consultation.id}
+              refreshKey={transcriptRefreshKey}
+              onExtractionChanged={notifyTranscriptChanged}
+            />
+            <SoapNotePanel
               consultationId={consultation.id}
               refreshKey={transcriptRefreshKey}
             />

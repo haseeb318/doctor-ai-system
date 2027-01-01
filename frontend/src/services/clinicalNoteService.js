@@ -28,6 +28,28 @@ const clinicalNoteService = {
     const response = await api.post(`/clinical-notes/${id}/approve`)
     return response.data
   },
+
+  async generateSoap(consultationId) {
+    const response = await api.post(`/consultations/${consultationId}/generate-soap`)
+    return response.data
+  },
+
+  async getSoapByConsultation(consultationId) {
+    const response = await api.get(`/consultations/${consultationId}/soap-note`)
+    return response.data
+  },
+
+  async regenerateSoap(noteId) {
+    const response = await api.post(`/soap-notes/${noteId}/regenerate`)
+    return response.data
+  },
+
+  async downloadPdf(id) {
+    const response = await api.get(`/clinical-notes/${id}/pdf`, {
+      responseType: 'blob',
+    })
+    return response.data
+  },
 }
 
 export default clinicalNoteService

@@ -519,7 +519,36 @@ Extraction uses the configured Step 6 Gemini model and the `medical_extractions`
 
 ---
 
-## 11. Dashboard Summary & Audit Log Verification
+## 11. SOAP Note Generation and Review Test Cases
+
+Apply the latest Alembic migrations and use synthetic/non-sensitive transcript data. A completed transcript and completed current extraction are required. SOAP generation uses the configured Gemini model, and the consultation page requires confirmation of applicable processing approvals.
+
+### TC-SOAP-01: Generate and Retrieve a Draft
+- **Endpoint:** `POST /api/consultations/{CONSULTATION_ID}/generate-soap`
+- **Auth:** `TOKEN_1`
+- **Expected Status:** `202 Accepted`
+- **Verify:** Poll `GET /api/consultations/{CONSULTATION_ID}/soap-note`; check status, model name, transcript/extraction IDs, and source snapshots. Missing or stale source data must be rejected.
+
+### TC-SOAP-02: Retry Failure and Prevent Duplicate Jobs
+- With Gemini unavailable, verify generation becomes `failed` with a safe error and no fabricated content. Retry with `POST /api/soap-notes/{NOTE_ID}/regenerate`. A duplicate request for a current pending/processing note must not start another job.
+
+### TC-SOAP-03: Edit, Preserve Original, and Approve
+- **Endpoint:** `PUT /api/clinical-notes/{NOTE_ID}`
+- Save `{"soap_content": { ...validated SOAP object... }, "review_status": "draft"}` and verify `generated_soap` remains unchanged while `corrected_soap` is stored separately.
+- Set `{"review_status":"under_review"}`, then approve with `POST /api/clinical-notes/{NOTE_ID}/approve`. Approval before review, after source changes, or by another doctor must be rejected. Approved notes are immutable.
+
+### TC-SOAP-04: Source Version Changes and Regeneration
+- Edit the transcript or medical extraction and verify the SOAP note becomes outdated. Editing, approval, and export of stale content must fail. Generate a new version and verify the older row remains available in note history.
+
+### TC-SOAP-05: PDF Export
+- **Endpoint:** `GET /api/clinical-notes/{NOTE_ID}/pdf`
+- Verify an authorized user receives `application/pdf`; draft exports are labeled unapproved, approved exports show their status, and stale notes cannot be exported as current. Doctor B must receive `403 Forbidden`.
+
+SOAP content and API responses are validated with Pydantic; export uses in-memory ReportLab rendering. Automated tests use SQLite and mock Gemini calls. They do not verify a live Gemini request, PostgreSQL JSONB behavior, applicable healthcare compliance, or production PDF review.
+
+---
+
+## 12. Dashboard Summary & Audit Log Verification
 
 ### TC-DASH-01: Fetch Live Dashboard Summary
 - **Endpoint:** `GET /api/dashboard/summary`
@@ -532,7 +561,7 @@ Extraction uses the configured Step 6 Gemini model and the `medical_extractions`
 
 ---
 
-## 12. Quick PowerShell Smoke Test Script
+## 13. Quick PowerShell Smoke Test Script
 
 Run this after starting the backend to verify health, registration, login, and protected access:
 
@@ -569,7 +598,7 @@ Invoke-RestMethod -Uri "$base/api/dashboard/summary" -Headers $headers
 
 ---
 
-## 13. Test Execution Checklist
+## 14. Test Execution Checklist
 
 - [ ] `GET /api/health` and `GET /api/health/db` return `200 OK`
 - [ ] Registration always sets `role = doctor` and never exposes `hashed_password`

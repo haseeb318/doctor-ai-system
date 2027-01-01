@@ -63,7 +63,7 @@ function renderValue(value) {
   return <span className="whitespace-pre-wrap">{String(value)}</span>
 }
 
-function MedicalExtractionPanel({ consultationId, refreshKey }) {
+function MedicalExtractionPanel({ consultationId, refreshKey, onExtractionChanged }) {
   const [transcript, setTranscript] = useState(null)
   const [extraction, setExtraction] = useState(null)
   const [isLoading, setIsLoading] = useState(true)
@@ -126,6 +126,7 @@ function MedicalExtractionPanel({ consultationId, refreshKey }) {
     try {
       const result = await medicalExtractionService.extract(consultationId)
       setExtraction(result)
+      onExtractionChanged?.()
     } catch (requestError) {
       setError(requestError.message || 'Unable to start medical information extraction.')
     } finally {
@@ -154,6 +155,7 @@ function MedicalExtractionPanel({ consultationId, refreshKey }) {
       const updated = await medicalExtractionService.update(extraction.id, correctedData)
       setExtraction(updated)
       setIsEditing(false)
+      onExtractionChanged?.()
     } catch (saveError) {
       setError(saveError.message || 'Unable to save medical extraction corrections.')
     } finally {
