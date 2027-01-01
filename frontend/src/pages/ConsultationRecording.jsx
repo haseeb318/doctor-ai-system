@@ -4,6 +4,7 @@ import { AlertCircle, ArrowLeft, Loader2, Mic, ShieldCheck, Trash2 } from 'lucid
 import AudioPlayer from '../components/audio/AudioPlayer'
 import AudioRecorder from '../components/audio/AudioRecorder'
 import AudioUploader from '../components/audio/AudioUploader'
+import TranscriptionPanel from '../components/audio/TranscriptionPanel'
 import Button from '../components/common/Button'
 import DashboardLayout from '../components/layout/DashboardLayout'
 import audioService from '../services/audioService'
@@ -211,6 +212,7 @@ function ConsultationRecordingPage({ consultationId }) {
                         </Button>
                       </div>
                       <AudioPlayer recording={recording} />
+                      <TranscriptionPanel recording={recording} />
                     </article>
                   ))}
                 </div>

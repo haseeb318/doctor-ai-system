@@ -1,4 +1,4 @@
-"""Transcript metadata and text API routes (no Whisper transcription yet)."""
+"""Transcript metadata, Gemini transcription results, and correction API routes."""
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
@@ -8,7 +8,7 @@ from app.models.consultation import Consultation
 from app.models.recording import AudioRecording
 from app.models.transcript import Transcript
 from app.models.user import User, UserRole
-from app.schemas.transcript import TranscriptCreate, TranscriptResponse
+from app.schemas.transcript import TranscriptCreate, TranscriptResponse, TranscriptUpdate
 from app.services.audit_service import log_activity
 from app.services.consultation_service import get_consultation_or_404
 from app.utils.dependencies import require_doctor_or_admin
@@ -91,4 +91,44 @@ def get_transcript(
             detail="Transcript not found",
         )
     get_consultation_or_404(db, transcript.consultation_id, current_user)
+    return transcript
+
+
+@router.put("/{transcript_id}", response_model=TranscriptResponse)
+def update_transcript(
+    transcript_id: int,
+    payload: TranscriptUpdate,
+    current_user: User = Depends(require_doctor_or_admin),
+    db: Session = Depends(get_db),
+):
+    """Save corrected transcript text while preserving the generated original."""
+    transcript = db.query(Transcript).filter(Transcript.id == transcript_id).first()
+    if transcript is None:
+        raise HTTPException(status_code=404, detail="Transcript not found")
+    get_consultation_or_404(db, transcript.consultation_id, current_user)
+    if transcript.transcription_status != "completed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only completed transcripts can be edited",
+        )
+
+    updates = payload.model_dump(exclude_unset=True)
+    if not updates:
+        raise HTTPException(status_code=422, detail="No transcript correction was provided")
+    if "corrected_text" in updates:
+        value = updates["corrected_text"]
+        if value is not None and not value.strip():
+            raise HTTPException(status_code=422, detail="Corrected transcript cannot be blank")
+        transcript.corrected_text = value.strip() if value is not None else None
+
+    db.commit()
+    db.refresh(transcript)
+    log_activity(
+        db,
+        user_id=current_user.id,
+        action="TRANSCRIPT_CORRECTED",
+        entity_type="transcript",
+        entity_id=transcript.id,
+        details=f"Saved transcript correction for consultation {transcript.consultation_id}",
+    )
     return transcript

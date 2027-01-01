@@ -42,6 +42,10 @@ def test_context(monkeypatch, tmp_path):
     TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
     Base.metadata.create_all(bind=engine)
     monkeypatch.setenv("RECORDINGS_STORAGE_DIR", str(tmp_path / "recordings"))
+    monkeypatch.setattr(
+        "app.services.gemini_transcription_service.SessionLocal",
+        TestingSessionLocal,
+    )
 
     def _override_get_db():
         db = TestingSessionLocal()
@@ -479,6 +483,20 @@ def test_clinical_notes_and_prescriptions_approval_workflow(test_context):
     )
     assert tr.status_code == 201
     assert client.get(f"/api/transcripts/{tr.json()['id']}", headers=other_headers).status_code == 403
+    corrected_text = "Doctor-corrected transcript."
+    corrected = client.put(
+        f"/api/transcripts/{tr.json()['id']}",
+        headers=headers,
+        json={"corrected_text": corrected_text},
+    )
+    assert corrected.status_code == 200
+    assert corrected.json()["transcript_text"] == "Sample placeholder transcript."
+    assert corrected.json()["corrected_text"] == corrected_text
+    assert client.put(
+        f"/api/transcripts/{tr.json()['id']}",
+        headers=other_headers,
+        json={"corrected_text": "Unauthorized correction"},
+    ).status_code == 403
 
     archived = client.delete(f"/api/recordings/{rec_id}", headers=headers)
     assert archived.status_code == 200
@@ -595,6 +613,63 @@ def test_recording_upload_rejects_invalid_and_empty_files(test_context, monkeypa
         )
         assert response.status_code == 201
         assert response.json()["mime_type"] == expected_type
+
+
+def test_transcription_jobs_require_access_and_retry_failed_jobs(test_context, monkeypatch):
+    client, _ = test_context
+    doctor, headers = _register_and_login(client, "Dr. Transcript", "transcript@example.com")
+    _, other_headers = _register_and_login(client, "Dr. Other Transcript", "other-transcript@example.com")
+    patient = client.post(
+        "/api/patients",
+        headers=headers,
+        json={
+            "full_name": "Transcript Patient",
+            "date_of_birth": "1990-08-12",
+            "gender": "Other",
+            "phone": "555-0600",
+        },
+    ).json()
+    consultation = client.post(
+        "/api/consultations",
+        headers=headers,
+        json={
+            "patient_id": patient["id"],
+            "doctor_id": doctor["id"],
+            "chief_complaint": "Transcription access check",
+        },
+    ).json()
+    uploaded = client.post(
+        "/api/recordings/upload",
+        headers=headers,
+        data={"consultation_id": str(consultation["id"])},
+        files={"file": ("visit.webm", b"\x1a\x45\xdf\xa3audio", "audio/webm")},
+    )
+    assert uploaded.status_code == 201
+    recording_id = uploaded.json()["id"]
+
+    transcription_url = f"/api/recordings/{recording_id}/transcription"
+    start_url = f"/api/recordings/{recording_id}/transcribe"
+    retry_url = f"{start_url}/retry"
+    assert client.get(transcription_url, headers=headers).status_code == 404
+    assert client.post(start_url, headers=other_headers).status_code == 403
+    assert client.post(retry_url, headers=other_headers).status_code == 403
+
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    queued = client.post(start_url, headers=headers)
+    assert queued.status_code == 202
+    assert queued.json()["transcription_status"] == "pending"
+
+    failed = client.get(transcription_url, headers=headers)
+    assert failed.status_code == 200
+    assert failed.json()["transcription_status"] == "failed"
+    assert "not configured" in failed.json()["error_message"]
+    assert failed.json()["transcript_text"] == ""
+
+    retried = client.post(retry_url, headers=headers)
+    assert retried.status_code == 202
+    assert retried.json()["transcription_status"] == "pending"
+    assert client.get(transcription_url, headers=headers).json()["transcription_status"] == "failed"
+    assert client.post(start_url, headers=headers).status_code == 409
 
 
 def test_invalid_request_validation(test_context):

@@ -6,7 +6,17 @@ import re
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    UploadFile,
+    status,
+)
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
@@ -14,10 +24,19 @@ from app.database import get_db
 from app.models.audit_log import AuditLog
 from app.models.consultation import Consultation
 from app.models.recording import AudioRecording
+from app.models.transcript import Transcript
 from app.models.user import User, UserRole
 from app.schemas.recording import AudioRecordingResponse
+from app.schemas.transcript import TranscriptResponse
 from app.services.audit_service import log_activity
 from app.services.consultation_service import get_consultation_or_404
+from app.services.gemini_transcription_service import process_transcription_job
+from app.services.recording_storage_service import (
+    InvalidStoredAudioError,
+    detect_audio_type,
+    get_recordings_directory,
+    resolve_recording_path,
+)
 from app.utils.dependencies import require_doctor_or_admin
 
 router = APIRouter(prefix="/api/recordings", tags=["Recordings"])
@@ -30,40 +49,7 @@ if DELETE_MODE not in {"archive", "delete"}:
     raise ValueError("RECORDINGS_DELETE_MODE must be 'archive' or 'delete'")
 CHUNK_SIZE = 1024 * 1024
 ALLOWED_EXTENSIONS = {".wav", ".mp3", ".m4a", ".webm"}
-CONTENT_TYPES = {
-    ".wav": "audio/wav",
-    ".mp3": "audio/mpeg",
-    ".m4a": "audio/mp4",
-    ".webm": "audio/webm",
-}
 logger = logging.getLogger(__name__)
-
-
-def _storage_directory() -> Path:
-    configured_path = os.getenv("RECORDINGS_STORAGE_DIR")
-    directory = (
-        Path(configured_path).expanduser()
-        if configured_path
-        else Path(__file__).resolve().parents[2] / "storage" / "recordings"
-    )
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if os.name != "nt":
-        directory.chmod(0o700)
-    return directory.resolve()
-
-
-def _detect_audio_type(header: bytes) -> tuple[str, str] | None:
-    if len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WAVE":
-        return ".wav", CONTENT_TYPES[".wav"]
-    if header.startswith(b"\x1a\x45\xdf\xa3"):
-        return ".webm", CONTENT_TYPES[".webm"]
-    if len(header) >= 8 and header[4:8] == b"ftyp":
-        return ".m4a", CONTENT_TYPES[".m4a"]
-    if header.startswith(b"ID3") or (
-        len(header) >= 2 and header[0] == 0xFF and header[1] & 0xE0 == 0xE0
-    ):
-        return ".mp3", CONTENT_TYPES[".mp3"]
-    return None
 
 
 def _safe_display_name(filename: str | None) -> str:
@@ -92,6 +78,34 @@ def _recording_or_404(
     return recording
 
 
+def _transcription_recording_or_404(
+    db: Session,
+    recording_id: int,
+    current_user: User,
+    *,
+    lock: bool = False,
+) -> AudioRecording:
+    query = db.query(AudioRecording).filter(AudioRecording.id == recording_id)
+    if lock:
+        query = query.with_for_update()
+    recording = query.first()
+    if recording is None or recording.recording_status != "uploaded":
+        raise HTTPException(status_code=404, detail="Audio recording not found")
+    get_consultation_or_404(db, recording.consultation_id, current_user)
+    return recording
+
+
+def _transcript_for_recording(db: Session, recording_id: int, *, lock: bool = False):
+    query = (
+        db.query(Transcript)
+        .filter(Transcript.recording_id == recording_id)
+        .order_by(Transcript.id.desc())
+    )
+    if lock:
+        query = query.with_for_update()
+    return query.first()
+
+
 @router.post("/upload", response_model=AudioRecordingResponse, status_code=status.HTTP_201_CREATED)
 async def upload_recording(
     consultation_id: int = Form(..., gt=0),
@@ -107,7 +121,7 @@ async def upload_recording(
     if extension not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=415, detail="Unsupported audio file extension")
 
-    storage_dir = _storage_directory()
+    storage_dir = get_recordings_directory()
     storage_key = f"{uuid.uuid4().hex}{extension}"
     stored_path = storage_dir / storage_key
     temporary_path: Path | None = None
@@ -131,7 +145,7 @@ async def upload_recording(
         if size == 0:
             raise HTTPException(status_code=400, detail="Audio file is empty")
 
-        detected_type = _detect_audio_type(bytes(header))
+        detected_type = detect_audio_type(bytes(header))
         if detected_type is None or detected_type[0] != extension:
             raise HTTPException(status_code=415, detail="Audio content does not match a supported format")
         mime_type = detected_type[1]
@@ -196,6 +210,111 @@ def list_recordings(
     )
 
 
+@router.post(
+    "/{recording_id}/transcribe",
+    response_model=TranscriptResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def transcribe_recording(
+    recording_id: int,
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(require_doctor_or_admin),
+    db: Session = Depends(get_db),
+):
+    """Queue one Gemini transcription job for an authorized recording."""
+    recording = _transcription_recording_or_404(
+        db, recording_id, current_user, lock=True
+    )
+    transcript = _transcript_for_recording(db, recording.id, lock=True)
+    if transcript is not None:
+        if transcript.transcription_status == "failed":
+            raise HTTPException(
+                status_code=409,
+                detail="Transcription failed. Use the retry endpoint to try again.",
+            )
+        return transcript
+
+    transcript = Transcript(
+        consultation_id=recording.consultation_id,
+        recording_id=recording.id,
+        transcript_text="",
+        transcription_status="pending",
+    )
+    db.add(transcript)
+    db.flush()
+    db.add(
+        AuditLog(
+            user_id=current_user.id,
+            action="TRANSCRIPTION_QUEUED",
+            entity_type="transcript",
+            entity_id=transcript.id,
+            details=f"Queued transcription for recording {recording.id}",
+        )
+    )
+    db.commit()
+    db.refresh(transcript)
+    background_tasks.add_task(process_transcription_job, transcript.id)
+    return transcript
+
+
+@router.post(
+    "/{recording_id}/transcribe/retry",
+    response_model=TranscriptResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def retry_transcription(
+    recording_id: int,
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(require_doctor_or_admin),
+    db: Session = Depends(get_db),
+):
+    """Requeue a failed transcription without creating a duplicate transcript."""
+    recording = _transcription_recording_or_404(
+        db, recording_id, current_user, lock=True
+    )
+    transcript = _transcript_for_recording(db, recording.id, lock=True)
+    if transcript is None:
+        raise HTTPException(status_code=404, detail="No transcription job exists for this recording")
+    if transcript.transcription_status != "failed":
+        raise HTTPException(
+            status_code=409,
+            detail="Only failed transcriptions can be retried",
+        )
+
+    transcript.transcription_status = "pending"
+    transcript.error_message = None
+    db.add(
+        AuditLog(
+            user_id=current_user.id,
+            action="TRANSCRIPTION_RETRY_QUEUED",
+            entity_type="transcript",
+            entity_id=transcript.id,
+            details=f"Retried transcription for recording {recording.id}",
+        )
+    )
+    db.commit()
+    db.refresh(transcript)
+    background_tasks.add_task(process_transcription_job, transcript.id)
+    return transcript
+
+
+@router.get(
+    "/{recording_id}/transcription",
+    response_model=TranscriptResponse,
+)
+def get_recording_transcription(
+    recording_id: int,
+    current_user: User = Depends(require_doctor_or_admin),
+    db: Session = Depends(get_db),
+):
+    """Get transcription status and text for an authorized recording."""
+    recording = _transcription_recording_or_404(db, recording_id, current_user)
+    transcript = _transcript_for_recording(db, recording.id)
+    if transcript is None:
+        raise HTTPException(status_code=404, detail="No transcription job found")
+    return transcript
+
+
 @router.get("/{recording_id}", response_model=AudioRecordingResponse)
 def get_recording(
     recording_id: int,
@@ -214,9 +333,11 @@ def stream_recording(
 ):
     """Stream private recording audio after enforcing consultation ownership."""
     recording = _recording_or_404(db, recording_id, current_user)
-    storage_dir = _storage_directory()
-    storage_path = (storage_dir / recording.file_path).resolve()
-    if storage_path.parent != storage_dir or not storage_path.is_file():
+    try:
+        storage_path = resolve_recording_path(recording.file_path)
+    except InvalidStoredAudioError:
+        raise HTTPException(status_code=404, detail="Audio recording file not found")
+    if not storage_path.is_file():
         raise HTTPException(status_code=404, detail="Audio recording file not found")
     return FileResponse(
         storage_path,
@@ -260,9 +381,9 @@ def archive_recording(
             entity_id=recording.id,
             details=f"Deleted audio for consultation {recording.consultation_id}",
         )
-    storage_dir = _storage_directory()
-    storage_path = (storage_dir / recording.file_path).resolve()
-    if storage_path.parent != storage_dir:
+    try:
+        storage_path = resolve_recording_path(recording.file_path)
+    except InvalidStoredAudioError:
         raise HTTPException(status_code=500, detail="Audio recording storage is unavailable")
     try:
         storage_path.unlink(missing_ok=True)

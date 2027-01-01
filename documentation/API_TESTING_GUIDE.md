@@ -1,7 +1,7 @@
 # API Testing Guide & Test Cases
 
 **Project:** AI-Powered Doctor's Note Taker & Prescription System  
-**Scope:** Step 4 Backend REST APIs  
+**Scope:** Backend REST APIs, audio recordings, and Gemini transcription
 **Base URL:** `http://127.0.0.1:8000`  
 **Swagger UI:** `http://127.0.0.1:8000/docs`  
 
@@ -465,6 +465,27 @@ Audio storage defaults to `backend/storage/recordings` and is configurable with 
 - **Endpoint:** `GET /api/transcripts/{TRANSCRIPT_ID}`
 - **Auth:** `TOKEN_2`
 - **Expected Status:** `403 Forbidden`
+
+### TC-GEM-01: Queue Gemini Transcription
+- Configure `GEMINI_API_KEY` in `backend/.env`, apply `alembic upgrade head`, and upload a non-sensitive test recording to an authorized consultation.
+- **Endpoint:** `POST /api/recordings/{RECORDING_ID}/transcribe`
+- **Auth:** `TOKEN_1`
+- **Expected Status:** `202 Accepted`; response begins with `transcription_status: "pending"`.
+- **Verify:** Poll `GET /api/recordings/{RECORDING_ID}/transcription` until `completed` or `failed`. The result contains original `transcript_text`, status, and no filesystem path.
+- The job sends the actual recording to Google Gemini. The API returns a safe failure if the server key is missing, the model is unavailable, or the request fails.
+
+### TC-GEM-02: Retry and Duplicate Prevention
+- A second `POST /api/recordings/{RECORDING_ID}/transcribe` does not create a duplicate job. A failed job can be explicitly retried with `POST /api/recordings/{RECORDING_ID}/transcribe/retry`.
+- **Verify:** Retry is available only for failed jobs; unauthorized doctors receive `403 Forbidden`.
+
+### TC-GEM-03: Correct a Transcript Without Overwriting the Original
+- **Endpoint:** `PUT /api/transcripts/{TRANSCRIPT_ID}`
+- **Auth:** `TOKEN_1`
+- **Body:** `{"corrected_text": "Doctor-corrected text"}`
+- **Expected Status:** `200 OK`
+- **Verify:** `transcript_text` remains the generated original and the edit appears in `corrected_text`. An unauthorized doctor receives `403 Forbidden`.
+
+The Gemini key and model are backend-only settings (`GEMINI_API_KEY`, `GEMINI_MODEL`; default model `gemini-helium`). `GEMINI_REQUEST_TIMEOUT_MS` defaults to 300000. This feature uploads audio to Google Gemini; verify institutional approval, patient notice/consent, vendor data-processing terms, retention, and applicable requirements before using real patient data. The user interface's confirmation does not establish compliance. For current model availability, quotas, and pricing, see Google's [audio](https://ai.google.dev/gemini-api/docs/audio), [models](https://ai.google.dev/gemini-api/docs/models), [rate limits](https://ai.google.dev/gemini-api/docs/rate-limits), and [pricing](https://ai.google.dev/gemini-api/docs/pricing) documentation.
 
 ---
 

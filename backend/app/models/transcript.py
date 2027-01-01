@@ -25,8 +25,10 @@ class Transcript(Base):
         index=True,
     )
     transcript_text: Mapped[str] = mapped_column(Text, nullable=False)
+    corrected_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     language: Mapped[str | None] = mapped_column(String(20), nullable=True)
     transcription_status: Mapped[str] = mapped_column(String(50), nullable=False, default="completed")
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[DateTime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
