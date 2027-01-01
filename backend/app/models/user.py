@@ -42,11 +42,21 @@ class User(Base):
 
     # Relationships (no cascading delete to preserve medical and audit records)
     consultations = relationship("Consultation", back_populates="doctor", passive_deletes=True)
+    owned_patients = relationship(
+        "Patient",
+        foreign_keys="Patient.owner_user_id",
+        passive_deletes=True,
+    )
     clinical_notes = relationship(
         "ClinicalNote",
         back_populates="doctor",
         passive_deletes=True,
         foreign_keys="ClinicalNote.doctor_id",
     )
-    prescriptions = relationship("Prescription", back_populates="doctor", passive_deletes=True)
+    prescriptions = relationship(
+        "Prescription",
+        back_populates="doctor",
+        passive_deletes=True,
+        foreign_keys="Prescription.doctor_id",
+    )
     audit_logs = relationship("AuditLog", back_populates="user", passive_deletes=True)

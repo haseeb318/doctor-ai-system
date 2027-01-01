@@ -14,6 +14,16 @@ const STATUS_STYLES = {
     dot: 'bg-amber-500',
     label: 'Draft — Pending Review',
   },
+  under_review: {
+    classes: 'bg-blue-50 text-blue-700 border-blue-200',
+    dot: 'bg-blue-500',
+    label: 'Under Review',
+  },
+  rejected: {
+    classes: 'bg-rose-50 text-rose-700 border-rose-200',
+    dot: 'bg-rose-500',
+    label: 'Rejected',
+  },
   in_progress: {
     classes: 'bg-blue-50 text-blue-700 border-blue-200',
     dot: 'bg-blue-500',

@@ -4,8 +4,10 @@ import logging
 from google.genai import errors, types
 
 from app.database import SessionLocal
+from app.models.consultation import Consultation
 from app.models.recording import AudioRecording
 from app.models.transcript import Transcript
+from app.services.audit_service import log_activity
 from app.services.recording_storage_service import (
     InvalidStoredAudioError,
     validate_stored_audio,
@@ -132,7 +134,11 @@ def process_transcription_job(transcript_id: int) -> None:
         transcript.transcription_status = "completed"
         invalidate_medical_extractions(db, transcript.consultation_id)
         invalidate_soap_notes(db, transcript.consultation_id)
+        from app.services.prescription_service import invalidate_prescription_drafts
+
+        invalidate_prescription_drafts(db, transcript.consultation_id)
         db.commit()
+        _audit_transcription(db, transcript, "TRANSCRIPTION_COMPLETED")
     except GeminiTranscriptionError as error:
         _mark_transcription_failed(db, transcript_id, str(error))
     except Exception as error:
@@ -151,6 +157,27 @@ def process_transcription_job(transcript_id: int) -> None:
         db.close()
 
 
+def _audit_transcription(db, transcript: Transcript, action: str) -> None:
+    try:
+        doctor_id = db.query(Consultation.doctor_id).filter(
+            Consultation.id == transcript.consultation_id
+        ).scalar()
+        log_activity(
+            db,
+            user_id=doctor_id,
+            action=action,
+            entity_type="transcript",
+            entity_id=transcript.id,
+            details=f"{action.replace('_', ' ').title()} for consultation {transcript.consultation_id}",
+        )
+    except Exception as error:
+        logger.error(
+            "Unable to audit transcription id=%s (%s)",
+            transcript.id,
+            type(error).__name__,
+        )
+
+
 def _mark_transcription_failed(db, transcript_id: int, message: str) -> None:
     db.rollback()
     transcript = db.get(Transcript, transcript_id)
@@ -160,6 +187,7 @@ def _mark_transcription_failed(db, transcript_id: int, message: str) -> None:
     transcript.error_message = message[:1000]
     try:
         db.commit()
+        _audit_transcription(db, transcript, "TRANSCRIPTION_FAILED")
     except Exception as error:
         db.rollback()
         logger.error(

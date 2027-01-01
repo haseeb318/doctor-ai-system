@@ -37,22 +37,28 @@ def list_patients(
     search: str | None = Query(default=None, description="Search by name, phone, email, or numeric ID"),
     skip: int = Query(default=0, ge=0),
     limit: int = Query(default=20, ge=1, le=100),
-    _current_user: User = Depends(require_doctor_or_admin),
+    current_user: User = Depends(require_doctor_or_admin),
     db: Session = Depends(get_db),
 ):
     """List patients with search and pagination."""
-    items, total = patient_service.list_patients(db, search=search, skip=skip, limit=limit)
+    items, total = patient_service.list_patients(
+        db,
+        current_user,
+        search=search,
+        skip=skip,
+        limit=limit,
+    )
     return PatientListResponse(items=items, total=total, skip=skip, limit=limit)
 
 
 @router.get("/{patient_id}", response_model=PatientResponse)
 def get_patient(
     patient_id: int,
-    _current_user: User = Depends(require_doctor_or_admin),
+    current_user: User = Depends(require_doctor_or_admin),
     db: Session = Depends(get_db),
 ):
     """Get patient details by ID."""
-    return patient_service.get_patient_or_404(db, patient_id)
+    return patient_service.get_patient_or_404(db, patient_id, current_user)
 
 
 @router.put("/{patient_id}", response_model=PatientResponse)

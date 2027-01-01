@@ -216,6 +216,12 @@
 - **Expected Status:** `409 Conflict`
 - **Verify:** Record is **not** deleted; linked medical history is preserved.
 
+### TC-PAT-09: Patient Ownership and Administrative Reassignment
+- Create a patient as Doctor A and verify `owner_user_id` is Doctor A.
+- Doctor B must receive `403 Forbidden` for list/get/update/delete until they are assigned the patient or have an existing consultation for them.
+- An administrator can reassign with `PUT /api/patients/{PATIENT_ID}` and `{"owner_user_id": DOCTOR_2_ID}`. Only a doctor account may be assigned as owner.
+- A doctor who already has a consultation retains patient access after reassignment. Ambiguous legacy patients remain ownerless until an administrator assigns an owner.
+
 ---
 
 ## 6. Consultation Test Cases
@@ -548,7 +554,29 @@ SOAP content and API responses are validated with Pydantic; export uses in-memor
 
 ---
 
-## 12. Dashboard Summary & Audit Log Verification
+## 12. Prescription Drafting Test Cases
+
+Apply the latest migration and use synthetic/non-sensitive consultation data. Prescription generation requires a completed transcript.
+
+- Generate with `POST /api/consultations/{CONSULTATION_ID}/generate-prescription`.
+- Expected status is `202 Accepted`. The first response may have `generation_status: "pending"`; poll `GET /api/prescriptions/{PRESCRIPTION_ID}` until `completed` or `failed`.
+- Verify the completed response contains original AI data, transcript/extraction/SOAP source IDs, and missing fields. Source hashes are stored and compared server-side; they are not returned to the browser.
+- Repeating the request for the same source while generation is pending/processing reuses the active draft rather than creating a duplicate.
+- Verify another doctor receives `403 Forbidden`.
+- Edit missing fields with `PUT /api/prescriptions/{PRESCRIPTION_ID}/items/{ITEM_ID}`.
+- Mark under review with `POST /api/prescriptions/{PRESCRIPTION_ID}/review`.
+- Approve with `POST /api/prescriptions/{PRESCRIPTION_ID}/approve`.
+- Verify direct approval of a draft is rejected for AI-generated prescriptions and incomplete resolved fields cannot be approved.
+- Reject with `POST /api/prescriptions/{PRESCRIPTION_ID}/reject`.
+- Download with `GET /api/prescriptions/{PRESCRIPTION_ID}/pdf`; draft PDFs must contain the unapproved warning and approved PDFs must contain approval details.
+- Edit or regenerate the source transcript, extraction, or SOAP note. The AI prescription must become `is_outdated: true`; review, approval, and PDF export must return `409 Conflict` until a fresh draft is generated.
+- Verify authenticated PDF downloads create an audit record without storing clinical text.
+
+Test explicit orders, discussed-only medications, existing/past medications, missing dosage/frequency/duration/quantity, unclear names, and invalid Gemini JSON. The test suite uses mocked Gemini behavior and isolated SQLite; it does not claim live model, drug-safety, or PostgreSQL validation.
+
+---
+
+## 13. Dashboard Summary & Audit Log Verification
 
 ### TC-DASH-01: Fetch Live Dashboard Summary
 - **Endpoint:** `GET /api/dashboard/summary`
@@ -561,7 +589,7 @@ SOAP content and API responses are validated with Pydantic; export uses in-memor
 
 ---
 
-## 13. Quick PowerShell Smoke Test Script
+## 14. Quick PowerShell Smoke Test Script
 
 Run this after starting the backend to verify health, registration, login, and protected access:
 
@@ -598,15 +626,17 @@ Invoke-RestMethod -Uri "$base/api/dashboard/summary" -Headers $headers
 
 ---
 
-## 14. Test Execution Checklist
+## 15. Test Execution Checklist
 
 - [ ] `GET /api/health` and `GET /api/health/db` return `200 OK`
 - [ ] Registration always sets `role = doctor` and never exposes `hashed_password`
 - [ ] Invalid login returns `401` and missing token returns `401`
 - [ ] Doctor calling `GET /api/users` returns `403`
 - [ ] Patient CRUD, search, pagination, and safe delete (`409` when linked) work
+- [ ] Patient list/read/update/delete are owner/treating-doctor scoped; admin reassignment works
 - [ ] Consultation ownership (IDOR `403`) and status transitions work
 - [ ] Clinical notes start as `draft`, approve with timestamp, and block overwrites (`409`)
+- [ ] Prescription AI generation returns `202`, polls to a terminal state, deduplicates active jobs, and rejects stale drafts
 - [ ] Prescriptions & items work in `draft`, lock after `approved` (`409`), and preserve record on `cancel`
 - [ ] Recordings & transcripts metadata enforce consultation ownership (`403`)
 - [ ] `GET /api/dashboard/summary` returns live DB statistics and audit activity

@@ -180,3 +180,39 @@ Step 8 extends the existing `clinical_notes` table; it does not create a second 
 Changing a transcript or extraction marks generated SOAP notes outdated. The API also checks source IDs and hashes before edits, approval, and export. Regeneration creates a separate note row, preserving prior and approved versions. Generation and review actions are recorded in the audit log without storing transcript/audio contents there. Gemini calls run in FastAPI's in-process background task mechanism, not a durable queue; a process restart may interrupt work. Gemini availability, quotas, data-processing terms, and costs depend on the configured account/model. Verify applicable clinical, institutional, privacy, and consent requirements before processing real patient data.
 
 The SOAP APIs, schema validation, access controls, source invalidation, approval lifecycle, and PDF output are covered by the backend test suite. Tests use SQLite and mocked Gemini behavior; they do not verify a live Gemini request or PostgreSQL-specific JSONB behavior. The UI build and lint commands are `npm run build` and `npm run lint` from `frontend/`.
+
+## AI Prescription Drafting
+
+The consultation page includes an AI prescription drafting workflow that uses the latest completed transcript, the latest current medical extraction when available, and the latest current SOAP note when available. Gemini receives those sources and may return only explicitly ordered medication information. It does not independently prescribe, calculate doses, choose alternatives, or approve orders.
+
+Prescription APIs:
+
+- `POST /api/consultations/{consultation_id}/generate-prescription`
+- `GET /api/consultations/{consultation_id}/prescriptions`
+- `GET /api/prescriptions/{prescription_id}`
+- `PUT /api/prescriptions/{prescription_id}`
+- `POST /api/prescriptions/{prescription_id}/review`
+- `POST /api/prescriptions/{prescription_id}/approve`
+- `POST /api/prescriptions/{prescription_id}/reject`
+- `GET /api/prescriptions/{prescription_id}/pdf`
+- Existing item add/edit endpoints remain available for draft or under-review prescriptions.
+
+AI drafts preserve `original_ai_data` separately from doctor-edited `corrected_data`. Prescription statuses include draft, under_review, approved, rejected, and cancelled. AI prescriptions must be marked under review before approval, and an approval is blocked until the doctor resolves missing or unclear medication fields. Manual prescriptions retain the legacy workflow.
+
+PDF exports use ReportLab and include patient, consultation, doctor, medication, status, approval, and source-context details when available. Draft PDFs are visibly labeled as not valid approved prescriptions. Rejected and cancelled prescriptions cannot be exported.
+
+Apply the latest migration from `backend/` with:
+
+```powershell
+alembic upgrade head
+```
+
+Gemini configuration remains backend-only through `GEMINI_API_KEY`, `GEMINI_MODEL`, and `GEMINI_REQUEST_TIMEOUT_MS`. Live prescription output must be tested with synthetic/non-sensitive consultation data. The system does not provide comprehensive allergy, interaction, dose-safety, or drug-database validation.
+
+## Step 10 — Stabilization and Evaluation
+
+Step 10 scopes patient access to the owning doctor, preserves access for doctors with an existing consultation, and reserves reassignment of legacy records to administrators. Gemini prescription generation is queued asynchronously, duplicate active jobs for the same source version are reused, and transcript/extraction/SOAP edits invalidate generated drafts. Stale drafts cannot be approved or exported as current. The frontend polls job status. AI job completion and PDF downloads are audited without logging clinical contents.
+
+Apply the new database changes with `alembic upgrade head` from `backend/`. The migration leaves patients with ambiguous historical doctor ownership unassigned; an administrator must assign a doctor with `PUT /api/patients/{patient_id}` and `{"owner_user_id": <doctor_id>}`. Historical treating doctors retain access to patients they have consulted.
+
+See [the Step 10 stabilization and evaluation report](documentation/STEP10_STABILIZATION_REPORT.md) for architecture and data-flow diagrams, security notes, test results, and AI evaluation limitations. Automated backend tests use SQLite and mocked Gemini output. No live Gemini request, real patient audio, reference-labeled clinical dataset, or PostgreSQL migration/application was run as part of this work; no AI accuracy metrics are claimed. FastAPI background tasks are in-process and are not a durable queue.

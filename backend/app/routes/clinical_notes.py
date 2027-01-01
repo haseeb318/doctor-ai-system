@@ -22,6 +22,7 @@ from app.schemas.clinical_note import (
 from app.schemas.soap_note import SoapNoteContent
 from app.services.consultation_service import get_consultation_or_404
 from app.services.audit_service import log_activity
+from app.services.prescription_service import invalidate_prescription_drafts
 from app.services.soap_note_service import format_soap_section, soap_note_is_outdated
 from app.utils.dependencies import require_doctor_or_admin
 
@@ -183,6 +184,8 @@ def update_clinical_note(
     action = "SOAP_NOTE_EDITED" if is_generated and soap_content is not None else "CLINICAL_NOTE_UPDATED"
     if is_generated and requested_review_status == "under_review":
         action = "SOAP_NOTE_REVIEW_STARTED"
+    if is_generated and soap_content is not None:
+        invalidate_prescription_drafts(db, note.consultation_id)
     db.add(
         AuditLog(
             user_id=current_user.id,
@@ -288,6 +291,14 @@ def export_clinical_note_pdf(
     from app.services.clinical_note_pdf_service import render_clinical_note_pdf
 
     pdf_content = render_clinical_note_pdf(note, consultation, patient, doctor)
+    log_activity(
+        db,
+        user_id=current_user.id,
+        action="CLINICAL_NOTE_PDF_DOWNLOADED",
+        entity_type="clinical_note",
+        entity_id=note.id,
+        details=f"Downloaded clinical note PDF {note.id}",
+    )
     return StreamingResponse(
         BytesIO(pdf_content),
         media_type="application/pdf",

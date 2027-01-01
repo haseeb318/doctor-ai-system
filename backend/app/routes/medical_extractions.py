@@ -22,6 +22,7 @@ from app.services.medical_extraction_service import (
     process_medical_extraction,
     transcript_content_hash,
 )
+from app.services.prescription_service import invalidate_prescription_drafts
 from app.services.soap_note_service import invalidate_soap_notes
 from app.utils.dependencies import require_doctor_or_admin
 
@@ -199,6 +200,7 @@ def update_medical_extraction(
 
     extraction.corrected_data = payload.corrected_data.model_dump(mode="json")
     invalidate_soap_notes(db, extraction.consultation_id)
+    invalidate_prescription_drafts(db, extraction.consultation_id)
     db.add(
         AuditLog(
             user_id=current_user.id,

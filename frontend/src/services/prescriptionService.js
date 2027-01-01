@@ -35,6 +35,35 @@ const prescriptionService = {
     return response.data
   },
 
+  async generateForConsultation(consultationId) {
+    const response = await api.post(`/consultations/${consultationId}/generate-prescription`)
+    return response.data
+  },
+
+  async listByConsultation(consultationId) {
+    const response = await api.get(`/consultations/${consultationId}/prescriptions`)
+    return response.data
+  },
+
+  async markUnderReview(id) {
+    const response = await api.post(`/prescriptions/${id}/review`)
+    return response.data
+  },
+
+  async reject(id, reason = null) {
+    const response = await api.post(`/prescriptions/${id}/reject`, null, {
+      params: reason ? { reason } : undefined,
+    })
+    return response.data
+  },
+
+  async downloadPdf(id) {
+    const response = await api.get(`/prescriptions/${id}/pdf`, {
+      responseType: 'blob',
+    })
+    return response.data
+  },
+
   async addItem(prescriptionId, itemPayload) {
     const response = await api.post(`/prescriptions/${prescriptionId}/items`, itemPayload)
     return response.data

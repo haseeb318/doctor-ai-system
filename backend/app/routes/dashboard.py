@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -35,7 +36,7 @@ def get_dashboard_summary(
     db: Session = Depends(get_db),
 ):
     """Return real database statistics scoped to the authenticated doctor (or global for admin)."""
-    total_patients = db.query(Patient).count()
+    patients_q = db.query(Patient)
 
     consultations_q = db.query(Consultation)
     notes_q = db.query(ClinicalNote).filter(ClinicalNote.status == ClinicalNoteStatus.DRAFT)
@@ -43,11 +44,22 @@ def get_dashboard_summary(
     activity_q = db.query(AuditLog)
 
     if current_user.role != UserRole.ADMIN:
+        patients_q = patients_q.filter(
+            or_(
+                Patient.owner_user_id == current_user.id,
+                Patient.id.in_(
+                    db.query(Consultation.patient_id).filter(
+                        Consultation.doctor_id == current_user.id
+                    )
+                ),
+            )
+        )
         consultations_q = consultations_q.filter(Consultation.doctor_id == current_user.id)
         notes_q = notes_q.filter(ClinicalNote.doctor_id == current_user.id)
         rx_q = rx_q.filter(Prescription.doctor_id == current_user.id)
         activity_q = activity_q.filter(AuditLog.user_id == current_user.id)
 
+    total_patients = patients_q.count()
     recent_consultations = (
         consultations_q.order_by(Consultation.consultation_date.desc(), Consultation.id.desc())
         .limit(5)

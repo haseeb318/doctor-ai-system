@@ -7,14 +7,15 @@ from sqlalchemy.orm import Session
 from app.models.consultation import Consultation
 from app.models.patient import Patient
 from app.models.prescription import Prescription
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.schemas.patient import PatientCreate, PatientUpdate
 from app.services.audit_service import log_activity
 
 
 def create_patient(db: Session, payload: PatientCreate, current_user: User) -> Patient:
     """Create a new patient record and write an audit log entry."""
-    patient = Patient(**payload.model_dump())
+    owner_user_id = current_user.id if current_user.role == UserRole.DOCTOR else None
+    patient = Patient(**payload.model_dump(), owner_user_id=owner_user_id)
     db.add(patient)
     db.commit()
     db.refresh(patient)
@@ -32,6 +33,7 @@ def create_patient(db: Session, payload: PatientCreate, current_user: User) -> P
 
 def list_patients(
     db: Session,
+    current_user: User,
     *,
     search: str | None = None,
     skip: int = 0,
@@ -39,6 +41,17 @@ def list_patients(
 ) -> tuple[list[Patient], int]:
     """List patients with optional search and pagination."""
     query = db.query(Patient)
+    if current_user.role != UserRole.ADMIN:
+        query = query.filter(
+            or_(
+                Patient.owner_user_id == current_user.id,
+                Patient.id.in_(
+                    db.query(Consultation.patient_id).filter(
+                        Consultation.doctor_id == current_user.id
+                    )
+                ),
+            )
+        )
     if search:
         term = f"%{search.strip()}%"
         filters = [
@@ -55,7 +68,7 @@ def list_patients(
     return items, total
 
 
-def get_patient_or_404(db: Session, patient_id: int) -> Patient:
+def get_patient_or_404(db: Session, patient_id: int, current_user: User) -> Patient:
     """Fetch a patient by ID or raise HTTP 404."""
     patient = db.query(Patient).filter(Patient.id == patient_id).first()
     if not patient:
@@ -63,7 +76,27 @@ def get_patient_or_404(db: Session, patient_id: int) -> Patient:
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Patient not found",
         )
+    ensure_patient_access(db, patient, current_user)
     return patient
+
+
+def ensure_patient_access(db: Session, patient: Patient, current_user: User) -> None:
+    if current_user.role == UserRole.ADMIN:
+        return
+    has_consultation = (
+        db.query(Consultation.id)
+        .filter(
+            Consultation.patient_id == patient.id,
+            Consultation.doctor_id == current_user.id,
+        )
+        .first()
+        is not None
+    )
+    if patient.owner_user_id != current_user.id and not has_consultation:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to access this patient",
+        )
 
 
 def update_patient(
@@ -73,8 +106,27 @@ def update_patient(
     current_user: User,
 ) -> Patient:
     """Update an existing patient record."""
-    patient = get_patient_or_404(db, patient_id)
+    patient = get_patient_or_404(db, patient_id, current_user)
     updates = payload.model_dump(exclude_unset=True)
+    if "owner_user_id" in updates:
+        if current_user.role != UserRole.ADMIN:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only administrators can reassign patient ownership",
+            )
+        owner_id = updates["owner_user_id"]
+        if owner_id is not None:
+            owner = db.query(User).filter(User.id == owner_id).first()
+            if owner is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Owner user not found",
+                )
+            if owner.role != UserRole.DOCTOR:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Patient ownership can only be assigned to a doctor",
+                )
     for field, value in updates.items():
         setattr(patient, field, value)
 
@@ -94,7 +146,7 @@ def update_patient(
 
 def delete_patient_safe(db: Session, patient_id: int, current_user: User) -> None:
     """Safely delete a patient only if no medical records are linked."""
-    patient = get_patient_or_404(db, patient_id)
+    patient = get_patient_or_404(db, patient_id, current_user)
     has_consultations = (
         db.query(Consultation.id).filter(Consultation.patient_id == patient_id).first() is not None
     )

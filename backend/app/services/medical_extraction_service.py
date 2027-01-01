@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
+from app.models.consultation import Consultation
 from app.models.medical_extraction import MedicalExtraction
 from app.schemas.medical_extraction import MedicalExtractionData
 from app.services.audit_service import log_activity
@@ -163,11 +164,17 @@ def process_medical_extraction(extraction_id: int) -> None:
         extraction.error_message = None
         extraction.extraction_status = "completed"
         invalidate_soap_notes(db, extraction.consultation_id)
+        from app.services.prescription_service import invalidate_prescription_drafts
+
+        invalidate_prescription_drafts(db, extraction.consultation_id)
         db.commit()
         try:
+            doctor_id = db.query(Consultation.doctor_id).filter(
+                Consultation.id == extraction.consultation_id
+            ).scalar()
             log_activity(
                 db,
-                user_id=None,
+                user_id=doctor_id,
                 action="MEDICAL_EXTRACTION_COMPLETED",
                 entity_type="medical_extraction",
                 entity_id=extraction_id,
@@ -215,9 +222,12 @@ def _mark_extraction_failed(db: Session, extraction_id: int, message: str) -> No
         )
         return
     try:
+        doctor_id = db.query(Consultation.doctor_id).filter(
+            Consultation.id == extraction.consultation_id
+        ).scalar()
         log_activity(
             db,
-            user_id=None,
+            user_id=doctor_id,
             action="MEDICAL_EXTRACTION_FAILED",
             entity_type="medical_extraction",
             entity_id=extraction_id,

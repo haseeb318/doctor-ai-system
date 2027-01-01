@@ -1,6 +1,6 @@
 """Patient SQLAlchemy model."""
 
-from sqlalchemy import Date, DateTime, Integer, String, Text, func
+from sqlalchemy import Date, DateTime, ForeignKey, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -12,6 +12,12 @@ class Patient(Base):
     __tablename__ = "patients"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    owner_user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     full_name: Mapped[str] = mapped_column(String(150), nullable=False, index=True)
     date_of_birth: Mapped[Date] = mapped_column(Date, nullable=False)
     gender: Mapped[str] = mapped_column(String(30), nullable=False)
@@ -33,3 +39,4 @@ class Patient(Base):
     # Relationships
     consultations = relationship("Consultation", back_populates="patient", passive_deletes=True)
     prescriptions = relationship("Prescription", back_populates="patient", passive_deletes=True)
+    owner = relationship("User", foreign_keys=[owner_user_id], viewonly=True)

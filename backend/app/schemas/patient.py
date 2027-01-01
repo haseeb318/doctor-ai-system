@@ -33,6 +33,7 @@ class PatientUpdate(BaseModel):
     address: str | None = None
     allergies: str | None = None
     medical_history: str | None = None
+    owner_user_id: int | None = Field(default=None, gt=0)
 
 
 class PatientResponse(PatientBase):
@@ -41,5 +42,6 @@ class PatientResponse(PatientBase):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    owner_user_id: int | None = None
     created_at: datetime
     updated_at: datetime

@@ -340,11 +340,14 @@ def process_soap_generation(note_id: int) -> None:
                 note.is_outdated = True
         except SoapNoteSourceError:
             note.is_outdated = True
+        from app.services.prescription_service import invalidate_prescription_drafts
+
+        invalidate_prescription_drafts(db, note.consultation_id)
         db.commit()
         try:
             log_activity(
                 db,
-                user_id=None,
+                user_id=note.doctor_id,
                 action="SOAP_NOTE_GENERATED",
                 entity_type="clinical_note",
                 entity_id=note.id,
@@ -389,7 +392,7 @@ def _mark_generation_failed(db: Session, note: ClinicalNote, message: str) -> No
         db.commit()
         log_activity(
             db,
-            user_id=None,
+            user_id=note.doctor_id,
             action="SOAP_NOTE_GENERATION_FAILED",
             entity_type="clinical_note",
             entity_id=note.id,

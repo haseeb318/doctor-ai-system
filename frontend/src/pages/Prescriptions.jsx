@@ -9,6 +9,8 @@ import {
   Pill,
   Loader2,
   AlertCircle,
+  Download,
+  XCircle,
 } from 'lucide-react'
 import DashboardLayout from '../components/layout/DashboardLayout'
 import DataTable from '../components/common/DataTable'
@@ -238,6 +240,58 @@ function Prescriptions() {
     }
   }
 
+  const handleMarkUnderReview = async (rxId) => {
+    setIsSubmitting(true)
+    setErrorMessage('')
+    try {
+      const updated = await prescriptionService.markUnderReview(rxId)
+      setSelectedRx(updated)
+      setSuccessMessage(`Prescription #${updated.id} marked under review.`)
+      await fetchData()
+    } catch (err) {
+      setErrorMessage(err.message || 'Failed to mark prescription under review.')
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  const handleReject = async (rxId) => {
+    const reason = window.prompt('Optional rejection reason:')
+    if (reason === null) return
+    setIsSubmitting(true)
+    setErrorMessage('')
+    try {
+      const updated = await prescriptionService.reject(rxId, reason)
+      setSelectedRx(updated)
+      setSuccessMessage(`Prescription #${updated.id} rejected.`)
+      await fetchData()
+    } catch (err) {
+      setErrorMessage(err.message || 'Failed to reject prescription.')
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  const handleDownloadPdf = async (rxId) => {
+    setIsSubmitting(true)
+    setErrorMessage('')
+    try {
+      const blob = await prescriptionService.downloadPdf(rxId)
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `prescription-${rxId}.pdf`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+    } catch (err) {
+      setErrorMessage(err.message || 'Failed to download prescription PDF.')
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
   const columns = [
     {
       key: 'id',
@@ -305,7 +359,7 @@ function Prescriptions() {
       header: 'Additional Instructions',
       render: (item) => item.additional_instructions || '—',
     },
-    ...(selectedRx?.status === 'draft'
+    ...(['draft', 'under_review'].includes(selectedRx?.status)
       ? [
           {
             key: 'action',
@@ -391,12 +445,37 @@ function Prescriptions() {
             </Button>
             <div className="flex items-center gap-2">
               <StatusBadge status={selectedRx.status} />
-              {selectedRx.status === 'draft' && (
+              {selectedRx.status === 'draft' && selectedRx.source_transcript_id && (
+                <Button variant="outline" size="sm" disabled={isSubmitting} onClick={() => handleMarkUnderReview(selectedRx.id)}>
+                  Mark Under Review
+                </Button>
+              )}
+              {selectedRx.status === 'draft' && !selectedRx.source_transcript_id && (
                 <Button variant="primary" size="sm" disabled={isSubmitting} onClick={() => handleApprove(selectedRx.id)}>
                   Approve
                 </Button>
               )}
-              {selectedRx.status !== 'cancelled' && (
+              {selectedRx.status === 'under_review' && (
+                <>
+                  <Button variant="primary" size="sm" disabled={isSubmitting} onClick={() => handleApprove(selectedRx.id)}>
+                    Approve
+                  </Button>
+                  <Button variant="danger" size="sm" disabled={isSubmitting} onClick={() => handleReject(selectedRx.id)}>
+                    <XCircle className="h-3.5 w-3.5" /> Reject
+                  </Button>
+                </>
+              )}
+              {['draft', 'under_review'].includes(selectedRx.status) && (
+                <Button variant="danger" size="sm" disabled={isSubmitting} onClick={() => handleReject(selectedRx.id)}>
+                  <XCircle className="h-3.5 w-3.5" /> Reject
+                </Button>
+              )}
+              {['draft', 'under_review', 'approved'].includes(selectedRx.status) && (
+                <Button variant="outline" size="sm" disabled={isSubmitting} onClick={() => handleDownloadPdf(selectedRx.id)}>
+                  <Download className="h-3.5 w-3.5" /> PDF
+                </Button>
+              )}
+              {selectedRx.status !== 'cancelled' && selectedRx.status !== 'rejected' && (
                 <Button variant="danger" size="sm" disabled={isSubmitting} onClick={() => handleCancel(selectedRx.id)}>
                   Cancel Rx
                 </Button>

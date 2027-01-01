@@ -10,6 +10,7 @@ from app.models.patient import Patient
 from app.models.user import User, UserRole
 from app.schemas.consultation import ConsultationCreate, ConsultationUpdate
 from app.services.audit_service import log_activity
+from app.services.patient_service import ensure_patient_access
 
 # Valid consultation status lifecycle transitions
 ALLOWED_STATUS_TRANSITIONS: dict[ConsultationStatus, set[ConsultationStatus]] = {
@@ -65,6 +66,7 @@ def create_consultation(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Patient not found",
         )
+    ensure_patient_access(db, patient, current_user)
 
     # Doctors always own consultations they create; admins may assign another doctor
     doctor_id = payload.doctor_id if current_user.role == UserRole.ADMIN else current_user.id

@@ -20,11 +20,13 @@ from app.database import Base, get_db
 from app.main import app
 from app.models.audit_log import AuditLog
 from app.models.medical_extraction import MedicalExtraction
+from app.models.prescription import PrescriptionItem
 from app.models.recording import AudioRecording
 from app.models.transcript import Transcript
 from app.models.user import User, UserRole
 from app.schemas.medical_extraction import MedicalExtractionData
 from app.schemas.soap_note import SoapNoteContent
+from app.schemas.prescription import PrescriptionGenerationContent
 from app.services.medical_extraction_service import (
     MedicalExtractionError,
     parse_extraction_response,
@@ -61,6 +63,10 @@ def test_context(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(
         "app.services.soap_note_service.SessionLocal",
+        TestingSessionLocal,
+    )
+    monkeypatch.setattr(
+        "app.services.prescription_service.SessionLocal",
         TestingSessionLocal,
     )
 
@@ -420,6 +426,22 @@ def test_clinical_notes_and_prescriptions_approval_workflow(test_context):
     )
     assert new_item.status_code == 201
     item_id = new_item.json()["id"]
+    assert new_item.json()["missing_fields"] == []
+
+    # Older/manual prescription rows may not have populated the Step 9 field.
+    db = session_factory()
+    db.query(PrescriptionItem).filter(PrescriptionItem.id == item_id).update(
+        {PrescriptionItem.missing_fields: None}
+    )
+    db.commit()
+    db.close()
+    listed = client.get("/api/prescriptions?limit=100", headers=headers)
+    assert listed.status_code == 200
+    listed_item = next(
+        item for rx_item in listed.json() if rx_item["id"] == rx_id for item in rx_item["items"]
+        if item["id"] == item_id
+    )
+    assert listed_item["missing_fields"] == []
 
     upd_item = client.put(
         f"/api/prescriptions/{rx_id}/items/{item_id}",
@@ -919,7 +941,7 @@ def test_medical_extraction_failure_and_response_validation(test_context, monkey
 
 
 def test_soap_generation_edit_approval_pdf_and_source_invalidation(test_context, monkeypatch):
-    client, _ = test_context
+    client, session_factory = test_context
     doctor, headers = _register_and_login(client, "Dr. SOAP", "soap@example.com")
     _, other_headers = _register_and_login(client, "Dr. Other SOAP", "other-soap@example.com")
     patient = client.post(
@@ -1066,6 +1088,13 @@ def test_soap_generation_edit_approval_pdf_and_source_invalidation(test_context,
     assert draft_pdf.status_code == 200
     assert draft_pdf.headers["content-type"] == "application/pdf"
     assert draft_pdf.content.startswith(b"%PDF")
+    audit_db = session_factory()
+    assert audit_db.query(AuditLog).filter_by(
+        action="CLINICAL_NOTE_PDF_DOWNLOADED",
+        entity_id=note_id,
+        user_id=doctor["id"],
+    ).count() == 1
+    audit_db.close()
 
     approved = client.post(f"/api/clinical-notes/{note_id}/approve", headers=headers)
     assert approved.status_code == 200, approved.text
@@ -1103,6 +1132,403 @@ def test_soap_generation_edit_approval_pdf_and_source_invalidation(test_context,
     )
     assert history.status_code == 200
     assert {item["id"] for item in history.json()} >= {note_id, regenerated.json()["id"]}
+
+
+def test_ai_prescription_draft_review_approval_pdf_and_authorization(test_context, monkeypatch):
+    client, session_factory = test_context
+    doctor, headers = _register_and_login(client, "Dr. Rx", "rx@example.com")
+    _, other_headers = _register_and_login(client, "Dr. Other Rx", "other-rx@example.com")
+    patient = client.post(
+        "/api/patients",
+        headers=headers,
+        json={
+            "full_name": "Prescription Patient",
+            "date_of_birth": "1985-03-10",
+            "gender": "Female",
+            "phone": "555-1000",
+        },
+    ).json()
+    consultation = client.post(
+        "/api/consultations",
+        headers=headers,
+        json={
+            "patient_id": patient["id"],
+            "doctor_id": doctor["id"],
+            "chief_complaint": "Prescription drafting",
+        },
+    ).json()
+    consultation_id = consultation["id"]
+    transcript = client.post(
+        "/api/transcripts",
+        headers=headers,
+        json={
+            "consultation_id": consultation_id,
+            "transcript_text": "Doctor: I will prescribe amoxicillin 500 mg orally twice daily for seven days.",
+            "transcription_status": "completed",
+        },
+    )
+    assert transcript.status_code == 201
+
+    generated = PrescriptionGenerationContent.model_validate(
+        {
+            "patient_id": patient["id"],
+            "consultation_id": consultation_id,
+            "medications": [
+                {
+                    "medication_name": "amoxicillin",
+                    "strength": "500 mg",
+                    "dosage": "500 mg",
+                    "route": "Oral",
+                    "frequency": "twice daily",
+                    "duration": "7 days",
+                    "quantity": None,
+                    "instructions": "Take as directed.",
+                    "source_text": "Doctor: I will prescribe amoxicillin 500 mg orally twice daily for seven days.",
+                    "missing_fields": ["Missing quantity"],
+                    "confidence": 0.95,
+                }
+            ],
+            "additional_instructions": ["Review quantity if needed."],
+            "follow_up": [],
+            "requires_doctor_review": True,
+        }
+    )
+    monkeypatch.setattr(
+        "app.services.prescription_service.generate_prescription_content",
+        lambda _text, _extraction, _soap, _consultation_id, _patient_id: generated,
+    )
+    generate_url = f"/api/consultations/{consultation_id}/generate-prescription"
+    assert client.post(generate_url, headers=other_headers).status_code == 403
+    queued = client.post(generate_url, headers=headers)
+    assert queued.status_code == 202, queued.text
+    queued_data = queued.json()
+    prescription_id = queued_data["id"]
+    assert queued_data["status"] == "draft"
+    queued_data = client.get(
+        f"/api/prescriptions/{prescription_id}",
+        headers=headers,
+    ).json()
+    assert queued_data["generation_status"] == "completed"
+    assert queued_data["original_ai_data"]["medications"][0]["dosage"] == "500 mg", queued_data
+    assert queued_data["items"][0]["missing_fields"] == ["Missing quantity"]
+
+    assert client.post(
+        f"/api/prescriptions/{prescription_id}/approve",
+        headers=headers,
+    ).status_code == 409
+
+    under_review = client.post(
+        f"/api/prescriptions/{prescription_id}/review",
+        headers=headers,
+    )
+    assert under_review.status_code == 200
+    assert under_review.json()["status"] == "under_review"
+
+    item_id = under_review.json()["items"][0]["id"]
+    corrected = client.put(
+        f"/api/prescriptions/{prescription_id}/items/{item_id}",
+        headers=headers,
+        json={
+            "quantity": "14 capsules",
+            "missing_fields": [],
+        },
+    )
+    assert corrected.status_code == 200
+    approved = client.post(
+        f"/api/prescriptions/{prescription_id}/approve",
+        headers=headers,
+    )
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved"
+    assert approved.json()["approved_by_user_id"] == doctor["id"]
+    assert approved.json()["corrected_data"] is not None
+
+    pdf = client.get(
+        f"/api/prescriptions/{prescription_id}/pdf",
+        headers=headers,
+    )
+    assert pdf.status_code == 200
+    assert pdf.headers["content-type"] == "application/pdf"
+    assert pdf.content.startswith(b"%PDF")
+    audit_db = session_factory()
+    assert audit_db.query(AuditLog).filter_by(
+        action="PRESCRIPTION_PDF_DOWNLOADED",
+        entity_id=prescription_id,
+        user_id=doctor["id"],
+    ).count() == 1
+    audit_db.close()
+    assert client.get(
+        f"/api/prescriptions/{prescription_id}/pdf",
+        headers=other_headers,
+    ).status_code == 403
+
+
+def test_empty_ai_prescription_requires_doctor_entered_explicit_order(test_context, monkeypatch):
+    client, _ = test_context
+    doctor, headers = _register_and_login(client, "Dr. Empty Rx", "empty-rx@example.com")
+    patient = client.post(
+        "/api/patients",
+        headers=headers,
+        json={
+            "full_name": "No Order Patient",
+            "date_of_birth": "1991-04-12",
+            "gender": "Other",
+            "phone": "555-1100",
+        },
+    ).json()
+    consultation = client.post(
+        "/api/consultations",
+        headers=headers,
+        json={
+            "patient_id": patient["id"],
+            "doctor_id": doctor["id"],
+            "chief_complaint": "No explicit medication order",
+        },
+    ).json()
+    consultation_id = consultation["id"]
+    client.post(
+        "/api/transcripts",
+        headers=headers,
+        json={
+            "consultation_id": consultation_id,
+            "transcript_text": "Doctor and patient discussed symptoms; no medication order was given.",
+            "transcription_status": "completed",
+        },
+    )
+    generated = PrescriptionGenerationContent.model_validate(
+        {
+            "patient_id": patient["id"],
+            "consultation_id": consultation_id,
+            "medications": [],
+            "requires_doctor_review": True,
+        }
+    )
+    monkeypatch.setattr(
+        "app.services.prescription_service.generate_prescription_content",
+        lambda _text, _extraction, _soap, _consultation_id, _patient_id: generated,
+    )
+    result = client.post(
+        f"/api/consultations/{consultation_id}/generate-prescription",
+        headers=headers,
+    )
+    assert result.status_code == 202
+    prescription_id = result.json()["id"]
+    generated_result = client.get(
+        f"/api/prescriptions/{prescription_id}",
+        headers=headers,
+    )
+    assert generated_result.json()["generation_status"] == "completed"
+    assert generated_result.json()["original_ai_data"]["medications"] == []
+    blocked = client.post(
+        f"/api/prescriptions/{prescription_id}/approve",
+        headers=headers,
+    )
+    assert blocked.status_code == 409
+    assert "under review" in blocked.json()["detail"]
+
+    assert client.post(
+        f"/api/prescriptions/{prescription_id}/review",
+        headers=headers,
+    ).status_code == 200
+    blocked = client.post(
+        f"/api/prescriptions/{prescription_id}/approve",
+        headers=headers,
+    )
+    assert blocked.status_code == 409
+    assert "No medication orders are present" in blocked.json()["detail"]
+    added = client.post(
+        f"/api/prescriptions/{prescription_id}/items",
+        headers=headers,
+        json={
+            "medicine_name": "Doctor-entered medication",
+            "dosage": "1 tablet",
+            "route": "Oral",
+            "frequency": "Once daily",
+            "duration": "5 days",
+            "quantity": "5 tablets",
+            "source_text": "Entered directly by doctor",
+        },
+    )
+    assert added.status_code == 201
+    approved = client.post(
+        f"/api/prescriptions/{prescription_id}/approve",
+        headers=headers,
+    )
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved"
+    assert approved.json()["original_ai_data"]["medications"] == []
+    assert approved.json()["corrected_data"]["items"][0]["medicine_name"] == (
+        "Doctor-entered medication"
+    )
+
+
+def test_prescription_generation_deduplicates_and_transcript_edits_invalidate(test_context, monkeypatch):
+    client, _ = test_context
+    doctor, headers = _register_and_login(client, "Dr. Freshness", "freshness@example.com")
+    patient = client.post(
+        "/api/patients",
+        headers=headers,
+        json={
+            "full_name": "Source Patient",
+            "date_of_birth": "1990-04-12",
+            "gender": "Female",
+            "phone": "555-2000",
+        },
+    ).json()
+    consultation = client.post(
+        "/api/consultations",
+        headers=headers,
+        json={
+            "patient_id": patient["id"],
+            "doctor_id": doctor["id"],
+            "chief_complaint": "Prescription source freshness",
+        },
+    ).json()
+    transcript = client.post(
+        "/api/transcripts",
+        headers=headers,
+        json={
+            "consultation_id": consultation["id"],
+            "transcript_text": "The doctor explicitly ordered a medicine.",
+            "transcription_status": "completed",
+        },
+    ).json()
+    monkeypatch.setattr("app.routes.prescriptions.process_prescription_generation", lambda _id: None)
+
+    generate_url = f"/api/consultations/{consultation['id']}/generate-prescription"
+    first = client.post(generate_url, headers=headers)
+    duplicate = client.post(generate_url, headers=headers)
+    assert first.status_code == duplicate.status_code == 202
+    assert first.json()["id"] == duplicate.json()["id"]
+    assert first.json()["generation_status"] == "pending"
+
+    extraction_data = MedicalExtractionData.model_validate(
+        {"chief_complaint": {"value": "Headache", "source": "Patient-reported"}}
+    )
+    monkeypatch.setattr(
+        "app.services.medical_extraction_service.extract_medical_information",
+        lambda _text: extraction_data,
+    )
+    extraction = client.post(
+        f"/api/consultations/{consultation['id']}/extract-medical-info",
+        headers=headers,
+    )
+    assert extraction.status_code == 202
+    assert client.get(
+        f"/api/prescriptions/{first.json()['id']}",
+        headers=headers,
+    ).json()["is_outdated"] is True
+
+    second = client.post(generate_url, headers=headers)
+    assert second.status_code == 202
+    second_id = second.json()["id"]
+    assert second_id != first.json()["id"]
+    soap_content = SoapNoteContent.model_validate(
+        {
+            "subjective": {"chief_complaint": "Headache"},
+            "objective": {},
+            "assessment": {"clinical_impression": "No diagnosis documented."},
+            "plan": {},
+            "review_required": True,
+        }
+    )
+    monkeypatch.setattr(
+        "app.services.soap_note_service.generate_soap_content",
+        lambda _text, _extraction: soap_content,
+    )
+    soap = client.post(
+        f"/api/consultations/{consultation['id']}/generate-soap",
+        headers=headers,
+    )
+    assert soap.status_code == 202
+    assert client.get(
+        f"/api/prescriptions/{second_id}",
+        headers=headers,
+    ).json()["is_outdated"] is True
+
+    updated = client.put(
+        f"/api/transcripts/{transcript['id']}",
+        headers=headers,
+        json={"corrected_text": "The doctor explicitly ordered a different medicine."},
+    )
+    assert updated.status_code == 200
+    prescription = client.get(f"/api/prescriptions/{first.json()['id']}", headers=headers)
+    assert prescription.status_code == 200
+    assert prescription.json()["is_outdated"] is True
+
+
+def test_patient_access_is_owner_or_treating_doctor_and_admin_can_reassign(test_context):
+    client, session_factory = test_context
+    owner, owner_headers = _register_and_login(client, "Dr. Owner", "owner@example.com")
+    other, other_headers = _register_and_login(client, "Dr. Other", "other@example.com")
+    patient = client.post(
+        "/api/patients",
+        headers=owner_headers,
+        json={
+            "full_name": "Private Patient",
+            "date_of_birth": "1988-06-01",
+            "gender": "Female",
+            "phone": "555-3333",
+        },
+    ).json()
+    patient_id = patient["id"]
+    assert patient["owner_user_id"] == owner["id"]
+    assert client.get("/api/patients", headers=other_headers).json()["total"] == 0
+    assert client.get(f"/api/patients/{patient_id}", headers=other_headers).status_code == 403
+    assert client.put(
+        f"/api/patients/{patient_id}",
+        headers=other_headers,
+        json={"full_name": "Unauthorized Change"},
+    ).status_code == 403
+    assert client.delete(f"/api/patients/{patient_id}", headers=other_headers).status_code == 403
+    owner_consultation = client.post(
+        "/api/consultations",
+        headers=owner_headers,
+        json={
+            "patient_id": patient_id,
+            "doctor_id": owner["id"],
+            "chief_complaint": "Owner's consultation",
+        },
+    )
+    assert owner_consultation.status_code == 201
+    assert client.get(f"/api/patients/{patient_id}", headers=other_headers).status_code == 403
+
+    admin_db = session_factory()
+    admin = User(
+        full_name="Patient Admin",
+        email="patient-admin@example.com",
+        hashed_password=hash_password("AdminPass123!"),
+        role=UserRole.ADMIN,
+        is_active=True,
+    )
+    admin_db.add(admin)
+    admin_db.commit()
+    admin_db.close()
+    admin_login = client.post(
+        "/api/auth/login",
+        json={"email": "patient-admin@example.com", "password": "AdminPass123!"},
+    )
+    admin_headers = {"Authorization": f"Bearer {admin_login.json()['access_token']}"}
+    reassigned = client.put(
+        f"/api/patients/{patient_id}",
+        headers=admin_headers,
+        json={"owner_user_id": other["id"]},
+    )
+    assert reassigned.status_code == 200
+    assert reassigned.json()["owner_user_id"] == other["id"]
+    assert client.get(f"/api/patients/{patient_id}", headers=other_headers).status_code == 200
+
+    consultation = client.post(
+        "/api/consultations",
+        headers=other_headers,
+        json={
+            "patient_id": patient_id,
+            "doctor_id": other["id"],
+            "chief_complaint": "Historical access",
+        },
+    )
+    assert consultation.status_code == 201
+    assert client.get(f"/api/patients/{patient_id}", headers=owner_headers).status_code == 200
 
 
 def test_invalid_request_validation(test_context):
